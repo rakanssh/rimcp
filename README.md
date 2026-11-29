@@ -113,22 +113,14 @@ dotnet build RiMCP/Source/RiMCP.csproj -c Release "-p:RimWorldManagedPath=D:\Rim
 
 The output is `RiMCP/Assemblies/RiMCP.dll`, targeting .NET Framework 4.7.2 for RimWorld 1.6 and 1.7. The DLL version is read from `RiMCP/About/About.xml`.
 
-RimWorld 1.7 puts its assemblies in the game root and uses .NET 10 with `UnityStubs.dll` in place of the Unity modules. Those are **runtime assemblies, not compatible build references** for this shared `net472` DLL. Keep the 1.6 references before switching branches, or obtain them from a separate 1.6 installation. The build checks the reference version and required modules and reports a specific error if the 1.7 directory is used. Do not distribute the game reference DLLs with the mod.
+RimWorld 1.7 puts its assemblies in the game root and uses .NET 10 with `UnityStubs.dll` in place of the Unity modules. 
 
-Without a 1.6 installation, the `ref/net472` folder of the [Krafs.Rimworld.Ref](https://www.nuget.org/packages/Krafs.Rimworld.Ref) package, version 1.6, works as `RimWorldManagedPath`. The **CI** workflow builds the mod against it, and checks and tests the MCP helper, on every push and pull request. The compatibility tests in `tests/CompatibilityRegression` run real game code, so they need a 1.6 installation and run locally.
 
 Build and publish the MCP proxy for the current platform:
 
 ```sh
 python scripts/publish-mcp-proxy.py
 ```
-
-The **Build MCP helpers** workflow builds all four platforms on native runners. Mac helpers are signed and notarized. Published executables are at:
-
-- `RiMCP/Tools/McpProxy/win-x64/RiMCP.McpProxy.exe`
-- `RiMCP/Tools/McpProxy/linux-x64/RiMCP.McpProxy`
-- `RiMCP/Tools/McpProxy/osx-x64/RiMCP.McpProxy`
-- `RiMCP/Tools/McpProxy/osx-arm64/RiMCP.McpProxy`
 
 ## License
 
