@@ -7,21 +7,21 @@ using Verse;
 
 namespace RiMCP.Command
 {
-    // One building to place: its def, material and rotation, checked and placed with the game's
-    // build tool (Designator_Build). The tool applies the architect menu's rules (research, tech
-    // level, difficulty, prerequisite buildings) and GenConstruct.CanPlaceBlueprintAt for the spot,
+    // One building or terrain def to place, checked and placed with the game's build tool
+    // (Designator_Build). The tool applies the architect menu's rules (research, tech level,
+    // difficulty, prerequisite buildings) and GenConstruct.CanPlaceBlueprintAt for the spot,
     // which never places into unexplored cells. A position is the building's position cell as the
     // game defines it; footprintOffset gives the cells it covers from there.
     internal sealed class BuildPlacement
     {
         private static readonly string[] RotationNames = { "north", "east", "south", "west" };
 
-        public readonly ThingDef Def;
+        public readonly BuildableDef Def;
         public readonly ThingDef Stuff;
         public readonly Rot4 Rotation;
         private readonly Tool tool;
 
-        private BuildPlacement(ThingDef def, ThingDef stuff, Rot4 rotation)
+        private BuildPlacement(BuildableDef def, ThingDef stuff, Rot4 rotation)
         {
             Def = def;
             Rotation = rotation;
@@ -74,6 +74,26 @@ namespace RiMCP.Command
                 rot = parsed.Value;
             }
             return new BuildPlacement(def, stuff, rot);
+        }
+
+        public static BuildPlacement ResolveTerrain(string defName)
+        {
+            TerrainDef def = ResolveTerrainDef(defName);
+            return new BuildPlacement(def, null, def.defaultPlacingRot);
+        }
+
+        public static TerrainDef ResolveTerrainDef(string defName)
+        {
+            if (string.IsNullOrWhiteSpace(defName))
+            {
+                throw new CommandException(400, "Missing required field 'terrain.def'.");
+            }
+            TerrainDef def = DefDatabase<TerrainDef>.GetNamedSilentFail(defName.Trim());
+            if (def == null || !def.BuildableByPlayer)
+            {
+                throw new CommandException(400, "'" + defName + "' in terrain.def is not terrain the player can build. Use a defName from search_defs.");
+            }
+            return def;
         }
 
         public static Rot4? ParseRotation(string text)
@@ -142,6 +162,11 @@ namespace RiMCP.Command
             return null;
         }
 
+        public bool Satisfied(IntVec3 cell, Map map)
+        {
+            return (Def is TerrainDef && cell.GetTerrain(map) == Def) || Existing(cell, map) != null;
+        }
+
         // Places a blueprint, or the finished building when it takes no work, and returns it.
         public Thing Place(IntVec3 cell, Map map)
         {
@@ -167,12 +192,13 @@ namespace RiMCP.Command
         public object Describe()
         {
             CellRect footprint = GenAdj.OccupiedRect(IntVec3.Zero, Rotation, Def.Size);
+            ThingDef thingDef = Def as ThingDef;
             return Dto.Obj(
                 Dto.Field("def", ReadUtil.Def(Def)),
                 Dto.Field("stuff", ReadUtil.Def(Stuff)),
                 Dto.Field("rotation", RotationName(Rotation)),
                 Dto.Field("footprintOffset", Rect(footprint)),
-                Dto.Field("interactionCellOffset", Def.hasInteractionCell ? Offset(ThingUtility.InteractionCell(Def.interactionCellOffset, IntVec3.Zero, Rotation)) : null),
+                Dto.Field("interactionCellOffset", thingDef != null && thingDef.hasInteractionCell ? Offset(ThingUtility.InteractionCell(thingDef.interactionCellOffset, IntVec3.Zero, Rotation)) : null),
                 Dto.Field("cost", Cost().Select(entry => (object)Dto.Obj(Dto.Field("defName", entry.thingDef.defName), Dto.Field("count", entry.count))).ToArray()),
                 Dto.Field("workToBuild", Math.Round(Def.GetStatValueAbstract(StatDefOf.WorkToBuild, Stuff))));
         }
@@ -184,7 +210,7 @@ namespace RiMCP.Command
         {
             List<object> blockers = new List<object>();
             List<BuildPlacement> list = placed.ToList();
-            foreach (ThingDef def in list.Select(placement => placement.Def).Distinct())
+            foreach (BuildableDef def in list.Select(placement => placement.Def).Distinct())
             {
                 AddWorkerBlocker(blockers, map, def, SkillDefOf.Construction, def.constructionSkillPrerequisite);
                 AddWorkerBlocker(blockers, map, def, SkillDefOf.Artistic, def.artisticSkillPrerequisite);
@@ -227,7 +253,7 @@ namespace RiMCP.Command
             return blockers;
         }
 
-        private static void AddWorkerBlocker(List<object> blockers, Map map, ThingDef def, SkillDef skill, int minSkill)
+        private static void AddWorkerBlocker(List<object> blockers, Map map, BuildableDef def, SkillDef skill, int minSkill)
         {
             if ((minSkill > 0 || skill == SkillDefOf.Construction) && !Blockers.AnyWorker(map, WorkTypeDefOf.Construction, skill, minSkill))
             {
@@ -262,7 +288,7 @@ namespace RiMCP.Command
         // The game's build tool at a chosen rotation, which otherwise only the player's rotate keys set.
         private sealed class Tool : Designator_Build
         {
-            public Tool(ThingDef def, ThingDef stuff, Rot4 rotation) : base(def)
+            public Tool(BuildableDef def, ThingDef stuff, Rot4 rotation) : base(def)
             {
                 placingRot = rotation;
                 if (stuff != null)

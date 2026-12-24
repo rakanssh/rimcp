@@ -58,7 +58,8 @@ namespace RiMCP.Read
                 { 'u', "haul" },
                 { 'o', "other order" },
                 { '-', "no order" }
-            })
+            }),
+            new Layer("terrain", null, '-', null)
         };
 
         // When a cell has several orders, the first in this list is shown.
@@ -80,9 +81,9 @@ namespace RiMCP.Read
                 {
                     throw new BridgeException(400, "Unknown layer '" + name + "'. Supported layers: " + string.Join(", ", Layers.Select(candidate => candidate.Name).ToArray()) + ".");
                 }
-                if (!layers.Contains(layer))
+                if (!layers.Any(candidate => candidate.Name == layer.Name))
                 {
-                    layers.Add(layer);
+                    layers.Add(layer.Name == "terrain" ? TerrainLayer() : layer);
                 }
             }
 
@@ -296,6 +297,50 @@ namespace RiMCP.Read
         {
             RoofDef roof = map.roofGrid.RoofAt(cell);
             return roof == null ? '-' : roof.isThickRoof ? 'R' : roof.isNatural ? 'r' : 'b';
+        }
+
+        private static Layer TerrainLayer()
+        {
+            Dictionary<TerrainDef, char> symbols = new Dictionary<TerrainDef, char>();
+            Dictionary<char, string> meanings = new Dictionary<char, string>();
+            return new Layer("terrain", (cell, map) => TerrainSymbol(cell, map, symbols, meanings), '-', meanings);
+        }
+
+        private static char TerrainSymbol(IntVec3 cell, Map map, Dictionary<TerrainDef, char> symbols, Dictionary<char, string> meanings)
+        {
+            foreach (Thing thing in cell.GetThingList(map))
+            {
+                if (thing is Blueprint || thing is Frame)
+                {
+                    TerrainDef planned = thing.def.entityDefToBuild as TerrainDef;
+                    if (planned != null)
+                    {
+                        return SymbolForTerrain(planned, true, symbols, meanings);
+                    }
+                }
+            }
+            TerrainDef current = cell.GetTerrain(map);
+            return current != null && current.BuildableByPlayer ? SymbolForTerrain(current, false, symbols, meanings) : '-';
+        }
+
+        private static char SymbolForTerrain(TerrainDef def, bool planned, Dictionary<TerrainDef, char> symbols, Dictionary<char, string> meanings)
+        {
+            char symbol;
+            if (!symbols.TryGetValue(def, out symbol))
+            {
+                symbol = symbols.Count < 26 ? (char)('A' + symbols.Count) : '*';
+                symbols[def] = symbol;
+                if (symbol == '*')
+                {
+                    meanings['*'] = "other built floor or floor blueprint";
+                }
+                else
+                {
+                    meanings[symbol] = "built floor: " + def.label + " (" + def.defName + ")";
+                    meanings[char.ToLowerInvariant(symbol)] = "floor blueprint: " + def.label + " (" + def.defName + ")";
+                }
+            }
+            return planned ? char.ToLowerInvariant(symbol) : symbol;
         }
 
         private static int Size(ReadRequest query, string field)
