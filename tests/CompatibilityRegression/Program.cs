@@ -319,6 +319,7 @@ internal static class Program
             var blocker = (Dictionary<string, object>)mod.GetType("RiMCP.Read.Blockers", true).GetMethod("Of", Static).Invoke(null, new object[] { "missingMaterial", "Needs steel.", fields });
             Check(blocker.Keys.SequenceEqual(new[] { "kind", "defName", "message" }), "blocker fields: " + string.Join(", ", blocker.Keys));
         });
+        Test("terrain placement takes buildable floors over rectangles and the map names their symbols", CheckTerrainPlacement);
         Test("food trends need six hours of samples and use the last three days", CheckFoodTrend);
         Test("bill states follow ShouldDoNow without changing the bill", CheckBillStates);
         Test("storage edits keep special filters and report any change to the accepted items", CheckStorageEdits);
@@ -2800,6 +2801,38 @@ internal static class Program
         Check(Field<bool>(mixed, "Enough") && Field<float>(mixed, "Available") == 12f, "mixing kinds adds them up");
         usable.Add(stack(steel, 5));
         Check(Field<bool>(need("SingleKind", new object[] { bill, usable }), "Enough"), "two stacks of one kind together are enough");
+    }
+
+    private static void CheckTerrainPlacement()
+    {
+        object blueprint = Tool("place_blueprint");
+        Check(ToolProperties(blueprint).ContainsKey("terrain") && Field<string[]>(blueprint, "BodyKeys").Contains("terrain"), "terrain must be in the place_blueprint schema and request body");
+        var layers = (Dictionary<string, object>)ToolProperties(Tool("get_map_view"))["layers"];
+        var items = (Dictionary<string, object>)layers["items"];
+        Check(((string[])items["enum"]).Contains("terrain"), "get_map_view must offer the terrain layer");
+
+        TerrainDef floor = new TerrainDef
+        {
+            defName = "RegressionWoodFloor",
+            label = "regression wood floor",
+            canGenerateDefaultDesignator = true,
+            designationCategory = new DesignationCategoryDef()
+        };
+        DefDatabase<TerrainDef>.Add(floor);
+        MethodInfo resolve = mod.GetType("RiMCP.Command.BuildPlacement", true).GetMethod("ResolveTerrainDef", Static);
+        Check(ReferenceEquals(resolve.Invoke(null, new object[] { " RegressionWoodFloor " }), floor), "terrain names are trimmed and resolved from TerrainDef");
+        ExpectCommandError(400, () => resolve.Invoke(null, new object[] { "NotAFloor" }));
+
+        Type service = mod.GetType("RiMCP.Read.MapViewReadService", true);
+        MethodInfo symbol = service.GetMethod("SymbolForTerrain", Static);
+        var symbols = new Dictionary<TerrainDef, char>();
+        var meanings = new Dictionary<char, string>();
+        TerrainDef carpet = new TerrainDef { defName = "RegressionCarpet", label = "regression carpet" };
+        char built = (char)symbol.Invoke(null, new object[] { floor, false, symbols, meanings });
+        char planned = (char)symbol.Invoke(null, new object[] { floor, true, symbols, meanings });
+        char other = (char)symbol.Invoke(null, new object[] { carpet, false, symbols, meanings });
+        Check(built == 'A' && planned == 'a' && other == 'B', "built floors use uppercase and their blueprints lowercase");
+        Check(meanings[built].Contains("RegressionWoodFloor") && meanings[planned].Contains("RegressionWoodFloor") && meanings[other].Contains("RegressionCarpet"), "the terrain legend names the exact defs");
     }
 
     private static void CheckMapLayers()

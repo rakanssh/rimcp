@@ -104,17 +104,31 @@ namespace RiMCP.Command
         {
             PlaceBlueprintBody body = CommandUtil.ReadBody<PlaceBlueprintBody>(request);
             string requestId = CommandUtil.ValidateRequestId(body.RequestId);
-            if (body.Placements == null || body.Placements.Length == 0)
+            bool hasBuildings = body.Placements != null && body.Placements.Length > 0;
+            if (hasBuildings == (body.Terrain != null))
             {
-                throw new CommandException(400, "Missing required field 'placements'.");
+                throw new CommandException(400, "Give exactly one of 'placements' for buildings or 'terrain' for floors.");
             }
-            if (body.Placements.Length > MaxPlacements)
+            if (hasBuildings && body.Placements.Length > MaxPlacements)
             {
                 throw new CommandException(400, "At most " + MaxPlacements + " placements per call.");
             }
             CommandContext context = CommandUtil.ContextFor(body.MapId);
             CommandUtil.RequireCurrentMap(context);
             Map map = context.Map;
+
+            if (body.Terrain != null)
+            {
+                BuildPlacement terrain = BuildPlacement.ResolveTerrain(body.Terrain.Def);
+                int outside;
+                List<IntVec3> cells = CommandCells.FromRects(body.Terrain.Rects, map, "terrain.rects", out outside);
+                if (cells.Count == 0 && outside == 0)
+                {
+                    throw new CommandException(400, "Missing required field 'terrain.rects'.");
+                }
+                RequestKey key = RequestKey.For("place_blueprint", requestId, map, "terrain", terrain.Def.defName, body.Terrain.Rects);
+                return CommandReceipts.Once(context, key, () => PlaceTerrain(terrain, cells, outside, map));
+            }
 
             // Every placement is read before any is placed, so a malformed one changes nothing.
             BuildPlacement[] buildings = new BuildPlacement[body.Placements.Length];
@@ -129,9 +143,9 @@ namespace RiMCP.Command
                 buildings[i] = BuildPlacement.Resolve(placement.Def, placement.Stuff, placement.Rotation, field);
             }
             // The material counts only when given: the game's default depends on what the colony has.
-            RequestKey key = RequestKey.For("place_blueprint", requestId, map, string.Join(";", buildings.Select((building, i) =>
+            RequestKey buildingKey = RequestKey.For("place_blueprint", requestId, map, string.Join(";", buildings.Select((building, i) =>
                 building.Def.defName + "," + (string.IsNullOrWhiteSpace(body.Placements[i].Stuff) ? "" : building.Stuff.defName) + "," + BuildPlacement.RotationName(building.Rotation) + "," + body.Placements[i].X + "," + body.Placements[i].Z).ToArray()));
-            return CommandReceipts.Once(context, key, () => Place(buildings, body.Placements, map));
+            return CommandReceipts.Once(context, buildingKey, () => Place(buildings, body.Placements, map));
         }
 
         private static CommandResult Place(BuildPlacement[] buildings, PlacementBody[] placements, Map map)
@@ -140,9 +154,9 @@ namespace RiMCP.Command
             List<BuildPlacement> placed = new List<BuildPlacement>();
             int applied = 0, satisfied = 0, rejectedCount = 0;
             List<Thing> placedThings = new List<Thing>();
-            List<ThingDef> placedKinds = new List<ThingDef>();
+            List<BuildableDef> placedKinds = new List<BuildableDef>();
             List<string> refusals = new List<string>();
-            List<ThingDef> kinds = buildings.Select(building => building.Def).Distinct().ToList();
+            List<BuildableDef> kinds = buildings.Select(building => building.Def).Distinct().ToList();
             string asked = "Place " + (kinds.Count == 1 ? kinds[0].label : "buildings");
             AgentLog.About(asked);
             for (int i = 0; i < buildings.Length; i++)
@@ -218,8 +232,51 @@ namespace RiMCP.Command
             return new CommandResult(applied > 0, data);
         }
 
+        private static CommandResult PlaceTerrain(BuildPlacement terrain, List<IntVec3> cells, int outside, Map map)
+        {
+            CellOutcomes outcomes = new CellOutcomes { Outside = outside };
+            List<BuildPlacement> placed = new List<BuildPlacement>();
+            List<Thing> placedThings = new List<Thing>();
+            bool built = true;
+            string asked = "Place " + terrain.Def.label;
+            AgentLog.About(asked);
+            foreach (IntVec3 cell in cells)
+            {
+                string reason;
+                if (!cell.Fogged(map) && terrain.Satisfied(cell, map))
+                {
+                    outcomes.AlreadySatisfied++;
+                    continue;
+                }
+                if ((reason = terrain.Unavailable(map) ?? terrain.CannotPlaceAt(cell)) != null)
+                {
+                    outcomes.Reject(cell, reason);
+                    continue;
+                }
+                Thing thing = terrain.Place(cell, map);
+                if (thing == null && cell.GetTerrain(map) != terrain.Def)
+                {
+                    outcomes.Reject(cell, "The game did not place it.");
+                    continue;
+                }
+                outcomes.Applied++;
+                placed.Add(terrain);
+                if (thing != null)
+                {
+                    placedThings.Add(thing);
+                    built = built && BuildPlacement.StateOf(thing) == "built";
+                }
+            }
+            string made = AgentLog.Count(outcomes.Applied, terrain.Def.label + (built ? "" : " blueprint"));
+            AgentLog.Counted((built ? "Built " : "Placed ") + made, asked, outcomes.Applied, outcomes.AlreadySatisfied, outcomes.RejectedCount, outcomes.Reasons, placedThings);
+            Dictionary<string, object> data = (Dictionary<string, object>)outcomes.ToDto();
+            data["def"] = ReadUtil.Def(terrain.Def);
+            data["blockers"] = Blockers.ToArray(BuildPlacement.BuildBlockers(map, placed));
+            return new CommandResult(outcomes.Applied > 0, data);
+        }
+
         // "3 beds, 1 door"
-        private static string Kinds(List<ThingDef> defs)
+        private static string Kinds(List<BuildableDef> defs)
         {
             return string.Join(", ", defs.GroupBy(def => def).OrderByDescending(group => group.Count())
                 .Select(group => AgentLog.Count(group.Count(), group.Key.label, Find.ActiveLanguageWorker.Pluralize(group.Key.label, group.Count()))).ToArray());
@@ -249,8 +306,21 @@ namespace RiMCP.Command
             [DataMember(Name = "placements")]
             public PlacementBody[] Placements { get; set; }
 
+            [DataMember(Name = "terrain")]
+            public TerrainBody Terrain { get; set; }
+
             [DataMember(Name = "requestId")]
             public string RequestId { get; set; }
+        }
+
+        [DataContract]
+        private sealed class TerrainBody
+        {
+            [DataMember(Name = "def")]
+            public string Def { get; set; }
+
+            [DataMember(Name = "rects")]
+            public CellRectBody[] Rects { get; set; }
         }
 
         [DataContract]

@@ -27,7 +27,7 @@ $env:NUGET_PACKAGES = Join-Path $PWD '.nuget/packages'
 dotnet restore tests/CompatibilityRegression/CompatibilityRegression.csproj --source $env:NUGET_PACKAGES "-p:RimWorldManagedPath=$managed"
 ```
 
-The eighty-four checks cover:
+The eighty-five checks cover:
 
 - Main-menu research listing, definition lookup, and definition search, including
   absence of invented `finished`/`progress` values and blockers, and `availableOnly`
@@ -137,6 +137,8 @@ The eighty-four checks cover:
   own members rather than the fallbacks.
 - Map view layers that leave out their rows when they mark no cell, with rows
   running north to south and a legend of only the symbols shown.
+- Terrain placement schema and body wiring, buildable TerrainDef resolution,
+  and exact built-floor and floor-blueprint symbols in the map legend.
 - `order_pawn` and `designate` offering exactly the kinds they handle, with `queue`,
   `x`, and `z` in the `order_pawn` schema and body, and orders that cannot be queued
   refused before anything changes.
