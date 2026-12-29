@@ -45,7 +45,8 @@ namespace RiMCP.Read
                     Dto.Field("automaticPauseMode", Prefs.AutomaticPauseMode.ToString()),
                     Dto.Field("autosaveIntervalDays", Prefs.AutosaveIntervalDays),
                     Dto.Field("volumeMaster", Prefs.VolumeMaster),
-                    Dto.Field("volumeMusic", Prefs.VolumeMusic))),
+                    Dto.Field("volumeMusic", Prefs.VolumeMusic),
+                    Dto.Field("learningHelper", Prefs.AdaptiveTrainingEnabled))),
                 Dto.Field("colony", Dto.Obj(
                     Dto.Field("available", storyteller != null),
                     Dto.Field("storytellerDefName", storyteller == null || storyteller.def == null ? null : storyteller.def.defName),

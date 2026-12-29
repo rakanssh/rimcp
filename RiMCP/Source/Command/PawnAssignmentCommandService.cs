@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.Serialization;
 using RimWorld;
 using RiMCP.Bridge;
@@ -38,6 +39,8 @@ namespace RiMCP.Command
                     return SetCarryMedicine(context, pawnId, body);
                 case "prisonerinteraction":
                     return SetPrisonerInteraction(context, pawnId, body);
+                case "slaveinteraction":
+                    return SetSlaveInteraction(context, pawnId, body);
                 default:
                     throw new CommandException(400, "Unknown assignment kind.");
             }
@@ -317,6 +320,10 @@ namespace RiMCP.Command
             Attempt(pawn, "prisoner interaction");
             CommandUtil.RequireColonyPrisoner(pawn);
             ValidateInteractionMode(pawn, interactionMode);
+            if (interactionMode.isNonExclusiveInteraction)
+            {
+                return SetNonExclusive(context, pawn, interactionMode, body);
+            }
 
             PrisonerInteractionModeDef previous = pawn.guest.ExclusiveInteractionMode;
             bool changed = previous != interactionMode;
@@ -342,7 +349,8 @@ namespace RiMCP.Command
                 Dto.Field("assignmentKind", "prisonerInteraction"),
                 Dto.Field("pawn", CommandUtil.PawnSummary(pawn)),
                 Dto.Field("previousInteractionMode", CommandUtil.DefSummary(previous)),
-                Dto.Field("interactionMode", CommandUtil.DefSummary(pawn.guest.ExclusiveInteractionMode)));
+                Dto.Field("interactionMode", CommandUtil.DefSummary(pawn.guest.ExclusiveInteractionMode)),
+                Dto.Field("warnings", ModeWarnings(pawn, interactionMode)));
             if (interactionMode == PrisonerInteractionModeDefOf.Convert)
             {
                 Ideo target = pawn.guest.ideoForConversion;
@@ -351,6 +359,110 @@ namespace RiMCP.Command
                     Dto.Field("name", target.name));
             }
             return CommandEnvelope.Ok(context, changed, data);
+        }
+
+        // A checkbox on the Prisoner tab (such as bloodfeeding or hemogen farming): on or off
+        // alongside the main mode.
+        private static BridgeResponse SetNonExclusive(CommandContext context, Pawn pawn, PrisonerInteractionModeDef mode, SetPawnAssignmentBody body)
+        {
+            if (!body.Enabled.HasValue)
+            {
+                throw new CommandException(400, ReadUtil.DefLabel(mode) + " is a checkbox beside the main mode; give enabled: true or false.");
+            }
+            bool previous = pawn.guest.IsInteractionEnabled(mode);
+            bool changed = previous != body.Enabled.Value;
+            if (changed)
+            {
+                pawn.guest.ToggleNonExclusiveInteraction(mode, body.Enabled.Value);
+                HemogenBill(pawn, mode, body.Enabled.Value);
+            }
+            Report(pawn, ReadUtil.DefLabel(mode), body.Enabled.Value ? "on" : "off", changed);
+            return CommandEnvelope.Ok(context, changed, Dto.Obj(
+                Dto.Field("assignmentKind", "prisonerInteraction"),
+                Dto.Field("pawn", CommandUtil.PawnSummary(pawn)),
+                Dto.Field("interactionMode", CommandUtil.DefSummary(mode)),
+                Dto.Field("enabled", pawn.guest.IsInteractionEnabled(mode))));
+        }
+
+        // As ITab_Pawn_Visitor.NonExclusiveInteractionToggled: hemogen farming queues a hemogen
+        // extraction on the prisoner when it is safe, and turning it off removes the queued one.
+        private static void HemogenBill(Pawn pawn, PrisonerInteractionModeDef mode, bool enabled)
+        {
+            if (!ModsConfig.BiotechActive || mode != PrisonerInteractionModeDefOf.HemogenFarm || pawn.BillStack == null)
+            {
+                return;
+            }
+            Bill queued = pawn.BillStack.Bills.FirstOrDefault(bill => bill.recipe == RecipeDefOf.ExtractHemogenPack);
+            if (enabled && queued == null && SanguophageUtility.CanSafelyBeQueuedForHemogenExtraction(pawn))
+            {
+                HealthCardUtility.CreateSurgeryBill(pawn, RecipeDefOf.ExtractHemogenPack, null, null, true);
+            }
+            else if (!enabled && queued != null)
+            {
+                pawn.BillStack.Bills.Remove(queued);
+            }
+        }
+
+        // The messages the Prisoner tab shows on choosing a mode no warden can carry out.
+        private static readonly MethodInfo AnyWardenForEnslaving = typeof(ITab_Pawn_Visitor).GetMethod("ColonyHasAnyWardenCapableOfEnslavement", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly MethodInfo AnyWardenForViolence = typeof(ITab_Pawn_Visitor).GetMethod("ColonyHasAnyWardenCapableOfViolence", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static string[] ModeWarnings(Pawn pawn, PrisonerInteractionModeDef mode)
+        {
+            MethodInfo check = mode == PrisonerInteractionModeDefOf.Enslave ? AnyWardenForEnslaving : mode == PrisonerInteractionModeDefOf.Execution ? AnyWardenForViolence : null;
+            if (check == null || pawn.MapHeld == null)
+            {
+                return null;
+            }
+            object tab = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ITab_Pawn_Visitor));
+            if ((bool)check.Invoke(tab, new object[] { pawn.MapHeld }))
+            {
+                return null;
+            }
+            return new[] { (mode == PrisonerInteractionModeDefOf.Enslave ? "MessageNoWardenCapableOfEnslavement" : "MessageCantDoExecutionBecauseNoWardenCapableOfViolence").Translate().ToString() };
+        }
+
+        // The Slave tab's interaction mode (Ideology): suppress, emancipate, imprison, execute, ...
+        private static BridgeResponse SetSlaveInteraction(CommandContext context, string pawnId, SetPawnAssignmentBody body)
+        {
+            if (!ModsConfig.IdeologyActive)
+            {
+                throw new CommandException(409, "Slaves need the Ideology DLC.");
+            }
+            SlaveInteractionModeDef mode = CommandUtil.ResolveDef<SlaveInteractionModeDef>(body.InteractionModeDefName, "interactionModeDefName", "Slave interaction mode");
+            Pawn pawn = CommandUtil.ResolveSpawnedPawn(context, pawnId);
+            Attempt(pawn, "slave interaction");
+            if (!pawn.IsSlaveOfColony || pawn.guest == null)
+            {
+                throw new CommandException(409, AgentLog.Name(pawn) + " is not a slave of the colony.");
+            }
+            SlaveInteractionModeDef previous = pawn.guest.slaveInteractionMode;
+            bool changed = previous != mode;
+            // As the Slave tab: imprisoning needs a free prison bed, and executing a slave of a
+            // faction not hostile to the colony asks first.
+            if (changed && mode == SlaveInteractionModeDefOf.Imprison && RestUtility.FindBedFor(pawn, pawn, false, false, GuestStatus.Prisoner) == null)
+            {
+                throw new CommandException(409, "CannotImprison".Translate() + ": " + "NoPrisonerBed".Translate());
+            }
+            if (changed && mode == SlaveInteractionModeDefOf.Execute && pawn.SlaveFaction != null && !pawn.SlaveFaction.HostileTo(Faction.OfPlayer) && body.Confirm != true)
+            {
+                return CommandEnvelope.Ok(context, false, Dto.Obj(
+                    Dto.Field("assignmentKind", "slaveInteraction"),
+                    Dto.Field("pawn", CommandUtil.PawnSummary(pawn)),
+                    Dto.Field("outcome", "needsConfirmation"),
+                    Dto.Field("warning", "ExectueNeutralFactionSlave".Translate(pawn.Named("PAWN"), pawn.SlaveFaction.Named("FACTION")).ToString().StripTags()),
+                    Dto.Field("interactionMode", CommandUtil.DefSummary(previous))));
+            }
+            if (changed)
+            {
+                pawn.guest.slaveInteractionMode = mode;
+            }
+            Report(pawn, "slave interaction", ReadUtil.DefLabel(mode), changed);
+            return CommandEnvelope.Ok(context, changed, Dto.Obj(
+                Dto.Field("assignmentKind", "slaveInteraction"),
+                Dto.Field("pawn", CommandUtil.PawnSummary(pawn)),
+                Dto.Field("previousInteractionMode", CommandUtil.DefSummary(previous)),
+                Dto.Field("interactionMode", CommandUtil.DefSummary(mode))));
         }
 
         private static void Attempt(Pawn pawn, string setting)
@@ -388,9 +500,10 @@ namespace RiMCP.Command
                 case "allowedarea":
                 case "carrymedicine":
                 case "prisonerinteraction":
+                case "slaveinteraction":
                     return normalized;
                 default:
-                    throw new CommandException(400, "Assignment kind must be schedule, policy, medicalCare, selfTend, hostilityResponse, allowedArea, carryMedicine, or prisonerInteraction.");
+                    throw new CommandException(400, "Assignment kind must be schedule, policy, medicalCare, selfTend, hostilityResponse, allowedArea, carryMedicine, prisonerInteraction, or slaveInteraction.");
             }
         }
 
@@ -508,10 +621,6 @@ namespace RiMCP.Command
         // checked: it gates when wardens run the interaction, not whether it can be selected.
         private static void ValidateInteractionMode(Pawn pawn, PrisonerInteractionModeDef interactionMode)
         {
-            if (interactionMode.isNonExclusiveInteraction)
-            {
-                throw new CommandException(409, "Non-exclusive prisoner interactions are not supported by this command.");
-            }
             if (!interactionMode.allowOnWildMan && WildManUtility.IsWildMan(pawn))
             {
                 throw new CommandException(409, "Interaction mode is not available for wild people.");
@@ -615,6 +724,9 @@ namespace RiMCP.Command
 
             [DataMember(Name = "care")]
             public string Care { get; set; }
+
+            [DataMember(Name = "confirm")]
+            public bool? Confirm { get; set; }
 
             [DataMember(Name = "enabled")]
             public bool? Enabled { get; set; }

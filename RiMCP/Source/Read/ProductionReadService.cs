@@ -179,10 +179,71 @@ namespace RiMCP.Read
                 dto["allowedSkillRange"] = Dto.Obj(
                     Dto.Field("min", record.Bill.allowedSkillRange.min),
                     Dto.Field("max", record.Bill.allowedSkillRange.max));
+                dto["position"] = record.Giver == null || record.Giver.BillStack == null ? null : (object)record.Giver.BillStack.IndexOf(record.Bill);
+                dto["worker"] = Worker(record.Bill);
+                dto["ingredientFilter"] = record.Bill.ingredientFilter == null ? null : StorageSummary.Accepts(record.Bill.ingredientFilter, record.Bill.recipe.fixedIngredientFilter, ThingCategoryDefOf.Root);
+                if (production != null && production.recipe.products != null && production.recipe.products.Count > 0 && production.recipe.WorkerCounter.CanCountProducts(production))
+                {
+                    ISlotGroup counted = production.GetIncludeSlotGroup();
+                    dto["counting"] = Dto.Obj(
+                        Dto.Field("equipped", production.includeEquipped),
+                        Dto.Field("tainted", production.includeTainted),
+                        Dto.Field("hitPoints", Dto.Obj(Dto.Field("min", production.hpRange.min), Dto.Field("max", production.hpRange.max))),
+                        Dto.Field("quality", Dto.Obj(Dto.Field("min", production.qualityRange.min.ToString()), Dto.Field("max", production.qualityRange.max.ToString()))),
+                        Dto.Field("limitToAllowedStuff", production.limitToAllowedStuff),
+                        Dto.Field("in", counted != null ? SlotGroupName(record.Workbench == null ? null : record.Workbench.Map, counted)
+                            : BillStatus.CountsStoredOnly(production) ? "storedAndCarried" : "everywhere"),
+                        Dto.Field("countNote", counted == null && BillStatus.CountsStoredOnly(production) ? "Counted as the game's resource counter does: only items in stockpiles and shelves, and those colonists carry. Items lying elsewhere do not count." : null));
+                }
                 dto["products"] = SerializeRecipeProducts(record.Bill.recipe);
                 dto["ingredients"] = SerializeRecipeIngredients(record.Bill.recipe);
+                // What the mech bill window adds (Dialog_MechBillConfig): the gestation under way.
+                Bill_Mech mech = record.Bill as Bill_Mech;
+                if (mech != null)
+                {
+                    dto["gestation"] = Dto.Obj(
+                        Dto.Field("cyclesCompleted", mech.GestationCyclesCompleted),
+                        Dto.Field("cycles", mech.recipe.gestationCycles),
+                        Dto.Field("boundTo", mech.BoundPawn == null ? null : SummaryDto.Pawn(mech.BoundPawn)),
+                        Dto.Field("bandwidthCost", mech.BandwidthCost));
+                }
             }
             return dto;
+        }
+
+        // Who may do the bill, as the bill window's worker menu shows it.
+        public static object Worker(Bill bill)
+        {
+            if (bill.PawnRestriction != null)
+            {
+                return SummaryDto.Pawn(bill.PawnRestriction);
+            }
+            return bill.SlavesOnly ? "anySlave" : bill.MechsOnly ? "anyMech" : bill.NonMechsOnly ? "anyNonMech" : "anyone";
+        }
+
+        // A stockpile by its list_zones id; other storage by its label.
+        private static string SlotGroupName(Map map, ISlotGroup group)
+        {
+            SlotGroup slotGroup = group as SlotGroup;
+            Zone zone = slotGroup == null ? null : slotGroup.parent as Zone;
+            return zone != null && map != null ? ZoneReadService.ZoneId(map, zone) : group.GroupingLabel;
+        }
+
+        // Everything about a bill's configuration that its snapshot does not compare field by field.
+        public static string BillConfigKey(Bill bill)
+        {
+            Bill_Production production = bill as Bill_Production;
+            List<string> parts = new List<string>();
+            parts.Add(bill.ingredientFilter == null ? "" : string.Join(",", bill.ingredientFilter.AllowedThingDefs.Select(def => def.defName).OrderBy(name => name, System.StringComparer.Ordinal).ToArray()));
+            parts.Add(bill.ingredientFilter == null ? "" : string.Join(",", DefDatabase<SpecialThingFilterDef>.AllDefsListForReading.Where(bill.ingredientFilter.Allows).Select(def => def.defName).ToArray()));
+            parts.Add(bill.PawnRestriction == null ? "" : bill.PawnRestriction.ThingID);
+            parts.Add(bill.SlavesOnly + "," + bill.MechsOnly + "," + bill.NonMechsOnly);
+            if (production != null)
+            {
+                ISlotGroup counted = production.GetIncludeSlotGroup();
+                parts.Add(production.includeEquipped + "," + production.includeTainted + "," + production.hpRange + "," + production.qualityRange + "," + production.limitToAllowedStuff + "," + (counted == null ? "" : counted.GroupingLabel));
+            }
+            return string.Join("|", parts.ToArray());
         }
 
         public static IEnumerable<RecipeDef> AvailableRecipes(ThingDef workbenchDef)

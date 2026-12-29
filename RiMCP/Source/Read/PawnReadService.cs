@@ -13,7 +13,7 @@ namespace RiMCP.Read
         {
             "core", "colonist", "colonists", "slave", "slaves", "prisoner", "prisoners",
             "guest", "guests", "colonyAnimal", "colonyAnimals", "wildAnimal", "wildAnimals",
-            "hostile", "hostiles", "animals", "wildlife", "threats", "other", "others", "all"
+            "hostile", "hostiles", "animals", "wildlife", "threats", "other", "others", "designated", "all"
         };
         private static readonly HashSet<string> SupportedFilterLookup = new HashSet<string>(SupportedFilters, StringComparer.OrdinalIgnoreCase);
 
@@ -31,6 +31,19 @@ namespace RiMCP.Read
                 return BridgeResponse.Error(400, "Unknown pawn filter '" + filter + "'. Supported filters: " + string.Join(", ", SupportedFilters) + ".");
             }
 
+            string groupBy = context.Request.Get("groupBy");
+            if (!string.IsNullOrWhiteSpace(groupBy))
+            {
+                string lower = filter.ToLowerInvariant();
+                if (groupBy != "species" || (lower != "wildanimal" && lower != "wildanimals" && lower != "wildlife"))
+                {
+                    return BridgeResponse.Error(400, "groupBy=species works with filter=wildAnimals only.");
+                }
+                return ReadEnvelope.Ok(context, Dto.Obj(
+                    Dto.Field("filter", filter),
+                    Dto.Field("groupBy", "species"),
+                    Dto.Field("species", Wildlife.Summary(context.Map))), false, null);
+            }
             IEnumerable<PawnRole> source = PawnsForFilter(context.Map, filter);
             source = source.OrderBy(p => p.Role).ThenBy(p => p.Pawn.LabelShortCap);
             Page<PawnRole> page = new Page<PawnRole>(source, context.Request);
@@ -45,6 +58,12 @@ namespace RiMCP.Read
             {
                 data["assignmentOptions"] = SerializeAssignmentOptions(context.Map);
             }
+            string lowered = filter.ToLowerInvariant();
+            if (lowered == "guest" || lowered == "guests" || lowered == "all")
+            {
+                object[] groups = VisitorGroups.Of(context.Map);
+                data["visitorGroups"] = groups == null || groups.Length == 0 ? null : groups;
+            }
 
             return ReadEnvelope.Ok(context, data, page.Truncated, page.NextCursor);
         }
@@ -54,7 +73,7 @@ namespace RiMCP.Read
             ReadContext context = ReadContext.FromMap(request);
             string id = route["id"];
 
-            Pawn pawn = FindPawn(context.Map, id);
+            Pawn pawn = FindPawnOrHeld(context.Map, id);
             if (pawn == null)
             {
                 return BridgeResponse.Error(404, "Pawn not found.");
@@ -70,7 +89,41 @@ namespace RiMCP.Read
         // hidden from the player, so every pawn read, and anything said about a pawn, leaves them out.
         public static bool Visible(Map map, Pawn pawn)
         {
-            return !pawn.Position.Fogged(map);
+            return !pawn.PositionHeld.Fogged(map);
+        }
+
+        // Colony pawns on this map that are held rather than spawned: carried by another pawn (a
+        // rescue), or inside a casket, transporter or other container here. The colonist bar shows
+        // them, from MapPawns.FreeColonists, which counts held pawns; prisoners are added as well,
+        // so a carried prisoner does not vanish either.
+        public static IEnumerable<Pawn> HeldColonyPawns(Map map)
+        {
+            return map.mapPawns.FreeColonists.Concat(map.mapPawns.PrisonersOfColony)
+                .Where(pawn => !pawn.Spawned && !pawn.Dead && pawn.MapHeld == map && Visible(map, pawn))
+                .Distinct()
+                .ToList();
+        }
+
+        // What holds a pawn that is not spawned: carriedBy for another pawn's carry tracker, else
+        // heldIn for the container thing; both with where the holder is.
+        public static object Holder(Pawn pawn)
+        {
+            if (pawn == null || pawn.Spawned)
+            {
+                return null;
+            }
+            Thing holder = pawn.SpawnedParentOrMe;
+            if (holder == null || holder == pawn)
+            {
+                return null;
+            }
+            Pawn_CarryTracker carry = pawn.ParentHolder as Pawn_CarryTracker;
+            return Dto.Obj(
+                Dto.Field(carry != null ? "carriedBy" : "heldIn", Dto.Obj(
+                    Dto.Field("id", ReadUtil.ThingId(holder)),
+                    Dto.Field("label", holder.LabelShortCap))),
+                Dto.Field("x", holder.Position.x),
+                Dto.Field("z", holder.Position.z));
         }
 
         public static Pawn FindPawn(Map map, string id)
@@ -82,6 +135,16 @@ namespace RiMCP.Read
             return map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => (p.ThingID == id || p.GetUniqueLoadID() == id) && Visible(map, p));
         }
 
+        // For reads: a colony pawn that is carried or in a container on the map is found too.
+        public static Pawn FindPawnOrHeld(Map map, string id)
+        {
+            if (map == null || string.IsNullOrWhiteSpace(id))
+            {
+                return null;
+            }
+            return FindPawn(map, id) ?? HeldColonyPawns(map).FirstOrDefault(p => p.ThingID == id || p.GetUniqueLoadID() == id);
+        }
+
         public static IEnumerable<PawnRole> PawnsForFilter(Map map, string filter)
         {
             if (map == null)
@@ -90,7 +153,7 @@ namespace RiMCP.Read
             }
 
             string normalized = (filter ?? "core").ToLowerInvariant();
-            foreach (Pawn pawn in map.mapPawns.AllPawnsSpawned)
+            foreach (Pawn pawn in map.mapPawns.AllPawnsSpawned.Concat(HeldColonyPawns(map)))
             {
                 if (!Visible(map, pawn))
                 {
@@ -104,7 +167,8 @@ namespace RiMCP.Read
                     normalized == roleKey + "s" ||
                     normalized == "animals" && role == "colonyAnimal" ||
                     normalized == "wildlife" && role == "wildAnimal" ||
-                    normalized == "threats" && role == "hostile")
+                    normalized == "threats" && role == "hostile" ||
+                    normalized == "designated" && ReadUtil.Designations(pawn) != null)
                 {
                     yield return new PawnRole(pawn, role);
                 }
@@ -116,6 +180,11 @@ namespace RiMCP.Read
             if (pawn == null)
             {
                 return "unknown";
+            }
+            if (!pawn.Spawned)
+            {
+                // A held colony pawn (HeldColonyPawns): the spawned lists do not have it.
+                return pawn.IsPrisonerOfColony ? "prisoner" : pawn.IsSlaveOfColony ? "slave" : pawn.Faction == Faction.OfPlayer ? "colonist" : "other";
             }
             if (pawn.HostileTo(Faction.OfPlayer))
             {
@@ -160,9 +229,27 @@ namespace RiMCP.Read
             dto["gender"] = pawn.gender.ToString();
             dto["ageBiologicalYears"] = pawn.ageTracker == null ? 0 : pawn.ageTracker.AgeBiologicalYears;
             dto["downed"] = pawn.Downed;
+            if (pawn.Downed && !pawn.Dead)
+            {
+                List<string> downedBecause = PawnCapacities.DownedReasons(pawn);
+                if (downedBecause.Count > 0)
+                {
+                    dto["downedBecause"] = downedBecause.ToArray();
+                }
+            }
             dto["dead"] = pawn.Dead;
             dto["drafted"] = pawn.Drafted;
-            dto["position"] = ReadUtil.Cell(pawn.Position);
+            dto["position"] = ReadUtil.Cell(pawn.PositionHeld);
+            object holder = Holder(pawn);
+            if (holder != null)
+            {
+                dto["held"] = holder;
+            }
+            string[] designations = ReadUtil.Designations(pawn);
+            if (designations != null)
+            {
+                dto["designations"] = designations;
+            }
             dto["mentalState"] = pawn.MentalStateDef == null ? null : pawn.MentalStateDef.defName;
             dto["currentJob"] = SerializeCurrentJob(pawn);
             object[] queuedJobs = SerializeQueuedJobs(pawn);
@@ -175,11 +262,19 @@ namespace RiMCP.Read
             if (detail != ReadDetail.Summary || request.Wants("needs") || request.Wants("thoughts"))
             {
                 dto["needs"] = SerializeNeeds(pawn, detail);
-                dto["mood"] = SerializeMood(pawn, request.Wants("thoughts") ? ReadDetail.Full : detail);
+                dto["mood"] = SerializeMood(pawn, request.Wants("thoughts") ? ReadDetail.Full : detail, detail != ReadDetail.Summary);
             }
             if (detail != ReadDetail.Summary || request.Wants("health"))
             {
                 dto["health"] = SerializeHealth(pawn, detail);
+                if (pawn.Spawned && EnvironmentReadService.InVacuum(pawn.Map))
+                {
+                    // Odyssey: how the vacuum here would treat the pawn (VacuumResistance, worn suits).
+                    ((Dictionary<string, object>)dto["health"])["vacuum"] = Dto.Obj(
+                        Dto.Field("here", (float)Math.Round(VacuumUtility.GetVacuum(pawn.Position, pawn.Map), 2)),
+                        Dto.Field("resistance", (float)Math.Round(pawn.GetStatValue(StatDefOf.VacuumResistance), 2)),
+                        Dto.Field("harmedByVacuum", pawn.HarmedByVacuum));
+                }
             }
             if (detail != ReadDetail.Summary || request.Wants("skills"))
             {
@@ -203,6 +298,11 @@ namespace RiMCP.Read
             if (detail == ReadDetail.Full || request.Wants("training"))
             {
                 dto["training"] = SerializeTraining(pawn);
+                object animalSettings = RiMCP.Command.AnimalManagementService.SerializeSettings(pawn);
+                if (animalSettings != null)
+                {
+                    dto["animalSettings"] = animalSettings;
+                }
             }
             if (detail == ReadDetail.Full || request.Wants("gear"))
             {
@@ -212,6 +312,10 @@ namespace RiMCP.Read
             if (detail == ReadDetail.Full || request.Wants("relations"))
             {
                 dto["relations"] = SerializeRelations(pawn);
+            }
+            if (detail == ReadDetail.Full || request.Wants("royalty"))
+            {
+                dto["royalty"] = RiMCP.Command.RoyaltyService.Serialize(pawn);
             }
             return dto;
         }
@@ -263,16 +367,21 @@ namespace RiMCP.Read
             List<object> needs = new List<object>();
             foreach (Need need in pawn.needs.AllNeeds.OrderBy(n => n.def.defName))
             {
-                needs.Add(Dto.Obj(
+                Dictionary<string, object> entry = Dto.Obj(
                     Dto.Field("defName", need.def.defName),
                     Dto.Field("label", need.LabelCap),
                     Dto.Field("level", need.CurLevelPercentage),
-                    Dto.Field("seeking", need.CurLevelPercentage < 0.35f)));
+                    Dto.Field("seeking", need.CurLevelPercentage < 0.35f));
+                if (detail != ReadDetail.Summary)
+                {
+                    NeedsTab.AddNeed(entry, need);
+                }
+                needs.Add(entry);
             }
             return needs;
         }
 
-        public static object SerializeMood(Pawn pawn, ReadDetail detail)
+        public static object SerializeMood(Pawn pawn, ReadDetail detail, bool tips = false)
         {
             if (pawn.needs == null || pawn.needs.mood == null)
             {
@@ -285,18 +394,67 @@ namespace RiMCP.Read
 
             if (detail == ReadDetail.Full)
             {
-                List<object> thoughts = new List<object>();
-                MemoryThoughtHandler memories = pawn.needs.mood.thoughts == null ? null : pawn.needs.mood.thoughts.memories;
-                foreach (Thought_Memory memory in memories == null ? Enumerable.Empty<Thought_Memory>() : memories.Memories)
-                {
-                    thoughts.Add(Dto.Obj(
-                        Dto.Field("defName", memory.def == null ? null : memory.def.defName),
-                        Dto.Field("label", memory.LabelCap),
-                        Dto.Field("moodOffset", memory.MoodOffset())));
-                }
-                mood["thoughts"] = thoughts;
+                Need_Mood need = pawn.needs.mood;
+                mood["breakdown"] = MoodBreakdown(pawn, need);
+                mood["thoughts"] = need.thoughts == null ? new object[0] : MoodThoughts(pawn, need, tips);
+                Verse.AI.MentalBreaker breaker = pawn.mindState == null ? null : pawn.mindState.mentalBreaker;
+                mood["breakThresholds"] = breaker == null ? null : Dto.Obj(
+                    Dto.Field("minor", breaker.BreakThresholdMinor),
+                    Dto.Field("major", breaker.BreakThresholdMajor),
+                    Dto.Field("extreme", breaker.BreakThresholdExtreme));
             }
             return mood;
+        }
+
+        // As Need_Mood.CurInstantLevel: the base (or a hediff's override), the difficulty's offset
+        // for colonists and prisoners, and the thoughts' total, in mood points (100 = full).
+        private static object MoodBreakdown(Pawn pawn, Need_Mood need)
+        {
+            float? overrideBase = pawn.health == null ? null : pawn.health.hediffSet.OverrideMoodBase;
+            float baseLevel = overrideBase ?? need.def.baseLevel;
+            float difficulty = (pawn.IsColonist || pawn.IsPrisonerOfColony) && Find.Storyteller != null ? Find.Storyteller.difficulty.colonistMoodOffset : 0f;
+            float thoughts = need.thoughts == null ? 0f : need.thoughts.TotalMoodOffset();
+            return Dto.Obj(
+                Dto.Field("base", (float)Math.Round(baseLevel * 100f, 1)),
+                Dto.Field("baseOverridden", overrideBase.HasValue ? (object)true : null),
+                Dto.Field("difficultyOffset", difficulty == 0f ? null : (object)(float)Math.Round(difficulty, 1)),
+                Dto.Field("thoughtsTotal", (float)Math.Round(thoughts, 1)),
+                Dto.Field("target", (float)Math.Round(Math.Max(0f, Math.Min(100f, baseLevel * 100f + difficulty + thoughts)), 1)));
+        }
+
+        // The Needs tab's mood list (PawnNeedsUIUtility.GetThoughtGroupsInDisplayOrder): each group
+        // of thoughts shown there, with its summed offset (ThoughtHandler.MoodOffsetOfGroup), how
+        // many are stacked, and for memories when the newest ends and who it is about. Opinion-only
+        // memories, which the tab does not list, are left out.
+        private static object[] MoodThoughts(Pawn pawn, Need_Mood need, bool tips)
+        {
+            List<Thought> groups = new List<Thought>();
+            PawnNeedsUIUtility.GetThoughtGroupsInDisplayOrder(need, groups);
+            List<object> result = new List<object>();
+            List<Thought> stack = new List<Thought>();
+            foreach (Thought group in groups)
+            {
+                stack.Clear();
+                need.thoughts.GetMoodThoughts(group, stack);
+                List<Thought_Memory> memories = stack.OfType<Thought_Memory>().ToList();
+                int? endsIn = memories.Count == 0 || memories.Any(each => each.permanent) || memories.Any(each => each.DurationTicks <= 0) ? (int?)null : memories.Max(each => each.DurationTicks - each.age);
+                Pawn other = memories.Select(each => each.otherPawn).FirstOrDefault(each => each != null);
+                Dictionary<string, object> entry = Dto.Obj(
+                    Dto.Field("defName", group.def == null ? null : group.def.defName),
+                    Dto.Field("label", group.LabelCap.ToString().StripTags()),
+                    Dto.Field("moodOffset", (float)Math.Round(need.thoughts.MoodOffsetOfGroup(group), 2)),
+                    Dto.Field("count", stack.Count > 1 ? (object)stack.Count : null),
+                    Dto.Field("kind", group is Thought_Memory ? "memory" : "situational"),
+                    Dto.Field("endsInTicks", endsIn.HasValue ? (object)Math.Max(0, endsIn.Value) : null),
+                    Dto.Field("about", other == null ? null : other.LabelShortCap),
+                    Dto.Field("precept", group.sourcePrecept == null ? null : group.sourcePrecept.LabelCap.ToString()));
+                if (tips)
+                {
+                    NeedsTab.AddThought(entry, pawn, stack);
+                }
+                result.Add(entry);
+            }
+            return result.ToArray();
         }
 
         public static object SerializeHealth(Pawn pawn, ReadDetail detail)
@@ -320,16 +478,30 @@ namespace RiMCP.Read
                 Dto.Field("pain", pawn.health == null || pawn.health.hediffSet == null ? 0f : pawn.health.hediffSet.PainTotal),
                 Dto.Field("summaryHealthPercent", pawn.health == null || pawn.health.summaryHealth == null ? 0f : pawn.health.summaryHealth.SummaryHealthPercent),
                 Dto.Field("hediffs", hediffs));
-
-            if (detail == ReadDetail.Full && pawn.health != null && pawn.health.capacities != null)
+            object[] operations = RiMCP.Command.SurgeryService.Queued(pawn);
+            if (operations != null && operations.Length > 0)
             {
-                health["capacities"] = DefDatabase<PawnCapacityDef>.AllDefsListForReading
-                    .OrderBy(def => def.defName)
-                    .Select(def => Dto.Obj(
-                        Dto.Field("defName", def.defName),
-                        Dto.Field("label", ReadUtil.DefLabel(def)),
-                        Dto.Field("level", pawn.health.capacities.GetLevel(def))))
-                    .ToArray();
+                health["operations"] = operations;
+            }
+
+            if (pawn.health != null && pawn.health.capacities != null && !pawn.Dead)
+            {
+                // Every capacity at full detail; otherwise those lowered, each with what lowers it.
+                object[] capacities = PawnCapacities.Describe(pawn, detail == ReadDetail.Full);
+                if (capacities != null && capacities.Length > 0)
+                {
+                    health["capacities"] = capacities;
+                }
+                List<string> downed = PawnCapacities.DownedReasons(pawn);
+                if (downed.Count > 0 || pawn.Downed)
+                {
+                    health["downedBecause"] = downed.Count == 0 ? new[] { "not by its health now: downed by something else (such as a psychic or mech effect), or it is recovering" } : downed.ToArray();
+                    health["downThresholds"] = PawnCapacities.Thresholds(pawn);
+                }
+                else if (detail == ReadDetail.Full)
+                {
+                    health["downThresholds"] = PawnCapacities.Thresholds(pawn);
+                }
             }
             return health;
         }
@@ -373,7 +545,8 @@ namespace RiMCP.Read
             }
 
             List<object> work = new List<object>();
-            foreach (WorkTypeDef workType in DefDatabase<WorkTypeDef>.AllDefsListForReading.OrderBy(def => def.naturalPriority))
+            // The Work tab's columns, left to right.
+            foreach (WorkTypeDef workType in WorkReadService.Columns())
             {
                 bool disabled = false;
                 bool active = false;
@@ -439,7 +612,38 @@ namespace RiMCP.Read
                 Dto.Field("hostilityResponse", settings == null || !settings.UsesConfigurableHostilityResponse ? null : settings.hostilityResponse.ToString()),
                 Dto.Field("allowedArea", settings == null ? null : SerializeAllowedArea(settings.AreaRestrictionInPawnCurrentMap, pawn.Map)),
                 Dto.Field("carryMedicine", SerializeCarryMedicine(pawn)),
-                Dto.Field("prisonerInteraction", pawn.guest == null ? null : ReadUtil.Def(pawn.guest.ExclusiveInteractionMode)));
+                Dto.Field("prisonerInteraction", pawn.guest == null ? null : ReadUtil.Def(pawn.guest.ExclusiveInteractionMode)),
+                Dto.Field("prisonerCheckboxes", pawn.guest == null || !pawn.IsPrisonerOfColony ? null : DefDatabase<PrisonerInteractionModeDef>.AllDefsListForReading.Where(def => def.isNonExclusiveInteraction && pawn.guest.IsInteractionEnabled(def)).Select(def => (object)def.defName).ToArray()),
+                Dto.Field("recruitment", PrisonerStatus.Describe(pawn)),
+                Dto.Field("slaveInteraction", pawn.guest == null || !pawn.IsSlaveOfColony ? null : ReadUtil.Def(pawn.guest.slaveInteractionMode)),
+                Dto.Field("owns", SerializeOwned(pawn)));
+        }
+
+        // Beds, thrones, meditation spots and other buildings assigned to the pawn on its map,
+        // with a bed's room.
+        public static object[] SerializeOwned(Pawn pawn)
+        {
+            Map map = pawn.MapHeld;
+            if (map == null)
+            {
+                return new object[0];
+            }
+            return map.listerBuildings.allBuildingsColonist
+                .Where(building => { CompAssignableToPawn comp = building.TryGetComp<CompAssignableToPawn>(); return comp != null && comp.AssignedPawnsForReading.Contains(pawn); })
+                .Select(building =>
+                {
+                    Dictionary<string, object> dto = Dto.Obj(
+                        Dto.Field("id", ReadUtil.ThingId(building)),
+                        Dto.Field("def", building.def.defName),
+                        Dto.Field("label", building.LabelCap),
+                        Dto.Field("x", building.Position.x),
+                        Dto.Field("z", building.Position.z));
+                    if (building is Building_Bed)
+                    {
+                        dto["room"] = BuildingReadService.SerializeRoom(building);
+                    }
+                    return (object)dto;
+                }).ToArray();
         }
 
         public static object SerializeAssignmentOptions(Map map)
@@ -448,7 +652,7 @@ namespace RiMCP.Read
             return Dto.Obj(
                 Dto.Field("assignmentKinds", new[]
                 {
-                    "schedule", "policy", "medicalCare", "selfTend", "hostilityResponse", "allowedArea", "carryMedicine", "prisonerInteraction"
+                    "schedule", "policy", "medicalCare", "selfTend", "hostilityResponse", "allowedArea", "carryMedicine", "prisonerInteraction", "slaveInteraction"
                 }),
                 Dto.Field("timeAssignments", DefDatabase<TimeAssignmentDef>.AllDefsListForReading
                     .OrderBy(def => def.defName)
@@ -480,6 +684,15 @@ namespace RiMCP.Read
                         .ToArray()))),
                 Dto.Field("prisonerInteractionModes", DefDatabase<PrisonerInteractionModeDef>.AllDefsListForReading
                     .Where(def => !def.isNonExclusiveInteraction)
+                    .OrderBy(def => def.defName)
+                    .Select(def => ReadUtil.Def(def))
+                    .ToArray()),
+                Dto.Field("prisonerCheckboxModes", DefDatabase<PrisonerInteractionModeDef>.AllDefsListForReading
+                    .Where(def => def.isNonExclusiveInteraction)
+                    .OrderBy(def => def.defName)
+                    .Select(def => ReadUtil.Def(def))
+                    .ToArray()),
+                Dto.Field("slaveInteractionModes", !ModsConfig.IdeologyActive ? null : DefDatabase<SlaveInteractionModeDef>.AllDefsListForReading
                     .OrderBy(def => def.defName)
                     .Select(def => ReadUtil.Def(def))
                     .ToArray()));

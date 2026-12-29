@@ -20,6 +20,9 @@ namespace RiMCP.Read
         public float EatenPerDay;
         public float RotsWithinDay;
         public float RotsWithinThreeDays;
+        // Food of the same kinds lying outside storage, which the Low food alert does not count.
+        public List<Thing> Outside = new List<Thing>();
+        public float OutsideNutrition;
 
         public static FoodSummary Of(Map map)
         {
@@ -31,6 +34,8 @@ namespace RiMCP.Read
                     .Where(pawn => pawn.needs != null && pawn.needs.food != null)
                     .Sum(pawn => pawn.needs.food.FoodFallPerTick) * GenDate.TicksPerDay
             };
+            food.Outside = OutsideStorage(map).ToList();
+            food.OutsideNutrition = food.Outside.Sum(thing => thing.def.GetStatValueAbstract(StatDefOf.Nutrition) * thing.stackCount);
             foreach (Thing thing in FoodSample.StoredFood(map))
             {
                 CompRottable rottable = thing.TryGetComp<CompRottable>();
@@ -65,6 +70,62 @@ namespace RiMCP.Read
                 && FoodSample.Take(map).Total < LowPerColonist * map.mapPawns.FreeColonistsSpawnedCount;
         }
 
+        // Food the alert would count once hauled: the same kinds as StoredFood, spawned outside any
+        // storage, seen, fresh, not forbidden, and reachable from the colony.
+        public static IEnumerable<Thing> OutsideStorage(Map map)
+        {
+            foreach (Thing thing in map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver))
+            {
+                if (thing.Spawned && thing.def.CountAsResource && thing.def.IsNutritionGivingIngestible && thing.def.ingestible.HumanEdible
+                    && !thing.IsNotFresh() && !thing.Position.Fogged(map) && !thing.IsForbidden(Faction.OfPlayer)
+                    && thing.GetSlotGroup() == null && map.reachability.CanReachColony(thing.Position))
+                {
+                    yield return thing;
+                }
+            }
+        }
+
+        // Where the unhauled food lies, by kind, and whether the storage that accepts it has room
+        // (cells where StoreUtility.IsValidStorageFor holds: empty, or a stack of it with room).
+        public List<object> OutsideCulprits(Map map, int limit)
+        {
+            List<object> culprits = new List<object>();
+            foreach (IGrouping<ThingDef, Thing> kind in Outside.GroupBy(thing => thing.def).OrderByDescending(group => group.Sum(thing => thing.stackCount)).Take(limit))
+            {
+                Thing sample = kind.OrderByDescending(thing => thing.stackCount).First();
+                List<object> storage = new List<object>();
+                int free = 0;
+                foreach (SlotGroup group in map.haulDestinationManager.AllGroupsListForReading.Where(group => group.parent.HaulDestinationEnabled && group.parent.Accepts(sample)))
+                {
+                    List<IntVec3> cells = group.CellsList;
+                    int open = cells.Count(cell => cell.IsValidStorageFor(map, sample));
+                    free += open;
+                    Zone zone = group.parent as Zone;
+                    storage.Add(Dto.Obj(
+                        Dto.Field("storage", zone != null ? ZoneReadService.ZoneId(map, zone) : group.GroupingLabel),
+                        Dto.Field("label", group.parent is Zone ? zone.label : group.GroupingLabel),
+                        Dto.Field("cells", cells.Count),
+                        Dto.Field("freeCells", open)));
+                }
+                culprits.Add(Dto.Obj(
+                    Dto.Field("def", kind.Key.defName),
+                    Dto.Field("count", kind.Sum(thing => thing.stackCount)),
+                    Dto.Field("nutrition", Math.Round(kind.Sum(thing => thing.def.GetStatValueAbstract(StatDefOf.Nutrition) * thing.stackCount), 1)),
+                    Dto.Field("x", sample.Position.x),
+                    Dto.Field("z", sample.Position.z),
+                    Dto.Field("verdict", Verdict(storage.Count, free)),
+                    Dto.Field("acceptedBy", storage.ToArray())));
+            }
+            return culprits;
+        }
+
+        // haul: some storage that accepts it has a cell for it; noRoom: what accepts it is full;
+        // noStorage: no storage accepts it.
+        public static string Verdict(int acceptingGroups, int freeCells)
+        {
+            return acceptingGroups == 0 ? "noStorage" : freeCells > 0 ? "haul" : "noRoom";
+        }
+
         public object ToDto(Map map)
         {
             return Dto.Obj(
@@ -74,6 +135,8 @@ namespace RiMCP.Read
                     Dto.Field("total", Math.Round(Stored.Total, 1)))),
                 Dto.Field("eatenPerDay", Math.Round(EatenPerDay, 1)),
                 Dto.Field("daysLeft", EatenPerDay <= 0f ? null : (object)Math.Round(Stored.Total / EatenPerDay, 1)),
+                Dto.Field("outsideStorageNutrition", OutsideNutrition <= 0f ? null : (object)Math.Round(OutsideNutrition, 1)),
+                Dto.Field("daysLeftWithOutsideStorage", EatenPerDay <= 0f || OutsideNutrition <= 0f ? null : (object)Math.Round((Stored.Total + OutsideNutrition) / EatenPerDay, 1)),
                 Dto.Field("rotsWithin", Dto.Obj(
                     Dto.Field("day", Math.Round(RotsWithinDay, 1)),
                     Dto.Field("threeDays", Math.Round(RotsWithinThreeDays, 1)))),

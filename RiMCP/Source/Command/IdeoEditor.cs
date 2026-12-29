@@ -111,7 +111,7 @@ namespace RiMCP.Command
 
         // Problems the meme dialog would report for these memes, with its reasons; none means its
         // accept button takes them. A new ideoligion is checked as the dialogs it opens first.
-        public static List<string> CheckMemes(Ideo ideo, MemeDef structure, List<MemeDef> normal, bool initial)
+        public static List<string> CheckMemes(Ideo ideo, MemeDef structure, List<MemeDef> normal, bool initial, bool reforming = false)
         {
             List<string> problems = new List<string>();
             List<MemeDef> wanted = new List<MemeDef> { structure };
@@ -128,8 +128,8 @@ namespace RiMCP.Command
             {
                 return problems;
             }
-            Dialog_ChooseMemes structures = MemeDialog(ideo, MemeCategory.Structure, initial, wanted);
-            Dialog_ChooseMemes normals = MemeDialog(ideo, MemeCategory.Normal, initial, wanted);
+            Dialog_ChooseMemes structures = MemeDialog(ideo, MemeCategory.Structure, initial, wanted, reforming);
+            Dialog_ChooseMemes normals = MemeDialog(ideo, MemeCategory.Normal, initial, wanted, reforming);
             foreach (MemeDef meme in wanted.Where(meme => !ideo.memes.Contains(meme)))
             {
                 if (!(bool)Call(meme.category == MemeCategory.Structure ? structures : normals, "CanUseMeme", meme))
@@ -164,12 +164,12 @@ namespace RiMCP.Command
 
         // Changes the memes of an ideoligion that has them, as the meme dialog's accept does without
         // its warning that precepts are regenerated (the agent asked for the change).
-        public static void ApplyMemes(Ideo ideo, MemeDef structure, List<MemeDef> normal)
+        public static void ApplyMemes(Ideo ideo, MemeDef structure, List<MemeDef> normal, bool reforming = false)
         {
             List<MemeDef> wanted = new List<MemeDef> { structure };
             wanted.AddRange(normal);
             bool structureChanged = !ideo.memes.Contains(structure);
-            Call(MemeDialog(ideo, structureChanged ? MemeCategory.Structure : MemeCategory.Normal, false, wanted), "DoAcceptChanges");
+            Call(MemeDialog(ideo, structureChanged ? MemeCategory.Structure : MemeCategory.Normal, false, wanted, reforming), "DoAcceptChanges");
         }
 
         // Answers a meme dialog the game opened, as its accept button does. Null when it closed.
@@ -182,9 +182,9 @@ namespace RiMCP.Command
             return Find.WindowStack.IsOpen(dialog) ? "The meme dialog did not accept these memes; see the message in game." : null;
         }
 
-        private static Dialog_ChooseMemes MemeDialog(Ideo ideo, MemeCategory category, bool initial, List<MemeDef> memes)
+        private static Dialog_ChooseMemes MemeDialog(Ideo ideo, MemeCategory category, bool initial, List<MemeDef> memes, bool reforming = false)
         {
-            Dialog_ChooseMemes dialog = new Dialog_ChooseMemes(ideo, category, initial);
+            Dialog_ChooseMemes dialog = new Dialog_ChooseMemes(ideo, category, initial, null, null, reforming);
             List<MemeDef> chosen = (List<MemeDef>)Field(dialog, "newMemes");
             chosen.Clear();
             chosen.AddRange(memes);

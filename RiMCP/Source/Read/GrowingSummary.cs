@@ -28,7 +28,9 @@ namespace RiMCP.Read
         {
             Map map = zone.Map;
             ThingDef crop = zone.GetPlantDefToGrow();
-            int sowable = 0, sown = 0, harvestable = 0, notGrowing = 0;
+            int sowable = 0, sown = 0, harvestable = 0, notGrowing = 0, ripe = 0, early = 0;
+            float ripeYield = 0f, earlyYield = 0f, earlyYieldIfRipe = 0f, slowestTicks = 0f, growingRate = 0f;
+            int growingCount = 0;
             int resting = 0, tooDark = 0, temperature = 0, other = 0;
             float growth = 0f;
             string unsowable = null;
@@ -40,6 +42,33 @@ namespace RiMCP.Read
                     sown++;
                     growth += plant.Growth;
                     harvestable += plant.HarvestableNow ? 1 : 0;
+                    // Growers (WorkGiver_GrowerHarvest, Growing work) harvest only a plant that is
+                    // HarvestableNow and Mature; one past harvestMinGrowth but still growing is
+                    // harvested only by a Harvest designation (PlantCutting work) at a lower yield.
+                    if (plant.HarvestableNow && plant.CanYieldNow())
+                    {
+                        if (plant.LifeStage == PlantLifeStage.Mature)
+                        {
+                            ripe++;
+                            ripeYield += ExpectedYield(plant, plant.Growth);
+                        }
+                        else
+                        {
+                            early++;
+                            earlyYield += ExpectedYield(plant, plant.Growth);
+                            earlyYieldIfRipe += ExpectedYield(plant, 1f);
+                        }
+                    }
+                    if (plant.LifeStage == PlantLifeStage.Growing)
+                    {
+                        float perDay = DaytimeGrowthPerDay(plant);
+                        if (perDay > 0f)
+                        {
+                            growingRate += perDay;
+                            growingCount++;
+                            slowestTicks = Math.Max(slowestTicks, (1f - plant.Growth) / perDay * GenDate.TicksPerDay);
+                        }
+                    }
                     if (plant.LifeStage == PlantLifeStage.Growing && GrowthPerTick(plant) <= 0f)
                     {
                         notGrowing++;
@@ -87,13 +116,49 @@ namespace RiMCP.Read
                 Dto.Field("sown", sown),
                 Dto.Field("harvestable", harvestable),
                 Dto.Field("averageGrowth", sown == 0 ? null : (object)Math.Round(growth / sown, 2)),
+                Dto.Field("harvest", sown == 0 ? null : Dto.Obj(
+                    Dto.Field("ripe", ripe),
+                    Dto.Field("ripeYield", ripe == 0 ? null : (object)(float)Math.Round(ripeYield, 0)),
+                    Dto.Field("ripeNote", ripe == 0 ? null : "growers harvest these themselves (Growing work)"),
+                    Dto.Field("harvestableEarly", early),
+                    Dto.Field("earlyYieldNow", early == 0 ? null : (object)(float)Math.Round(earlyYield, 0)),
+                    Dto.Field("earlyYieldIfLeftToRipen", early == 0 ? null : (object)(float)Math.Round(earlyYieldIfRipe, 0)),
+                    Dto.Field("earlyNote", early == 0 ? null : "past the minimum harvest growth but still growing: growers leave them until fully grown; a Harvest designation (designate harvest, PlantCutting work) takes them now at the lower yield"),
+                    Dto.Field("yieldNote", "the plant's own yield before the harvester's Plant harvest yield stat, which can lower it"),
+                    Dto.Field("fullyGrownInDays", growingCount == 0 ? null : (object)(float)Math.Round(slowestTicks / GenDate.TicksPerDay, 1)),
+                    Dto.Field("fullyGrownNote", growingCount == 0 ? null : "at today's rate, growing only by day (plants rest from 19:12 to 06:00, 45% of each day); the last plant of the zone"))),
                 Dto.Field("notGrowing", notGrowing > 0 ? (object)notGrowing : null),
+                Dto.Field("notGrowingNote", resting > 0 ? "resting is normal: plants rest every night from 19:12 to 06:00, and the dark then is expected" : null),
                 Dto.Field("notGrowingReasons", notGrowing == 0 ? null : Dto.Obj(
                     Dto.Field("resting", resting > 0 ? (object)resting : null),
                     Dto.Field("tooDark", tooDark > 0 ? (object)tooDark : null),
                     Dto.Field("temperature", temperature > 0 ? (object)temperature : null),
                     Dto.Field("other", other > 0 ? (object)other : null))),
                 Dto.Field("blockers", Blockers.ToArray(blockers)));
+        }
+
+        // Plant.YieldNow without its random rounding, at a given growth: harvestYield, times
+        // 0.5 to 1 from harvestMinGrowth to fully grown, times 0.5 to 1 by hit points, times the
+        // difficulty's crop yield factor.
+        public static float ExpectedYield(Plant plant, float growth)
+        {
+            PlantProperties props = plant.def.plant;
+            float yield = props.harvestYield * (0.5f + 0.5f * Mathf.InverseLerp(props.harvestMinGrowth, 1f, growth));
+            yield *= Mathf.Lerp(0.5f, 1f, plant.HitPoints / (float)Math.Max(1, plant.MaxHitPoints));
+            if (props.harvestYieldAffectedByDifficulty && Find.Storyteller != null && Find.Storyteller.difficulty != null)
+            {
+                yield *= Find.Storyteller.difficulty.cropYieldFactor;
+            }
+            return yield;
+        }
+
+        // Growth per day while the plant is not resting: GrowthPerTick's 1 / (60000 x growDays) x
+        // GrowthRate over the 55% of the day it grows. At night the rate is taken without the light
+        // factor, assuming daylight is enough, which the zone's tooDark by day would show otherwise.
+        private static float DaytimeGrowthPerDay(Plant plant)
+        {
+            float rate = Resting(plant) ? plant.GrowthRateFactor_Fertility * plant.GrowthRateFactor_Temperature : plant.GrowthRate;
+            return rate / plant.def.plant.growDays * 0.55f;
         }
 
         private static Func<Plant, T> Getter<T>(string name)

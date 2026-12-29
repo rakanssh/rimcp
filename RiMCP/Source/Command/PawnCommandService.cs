@@ -159,7 +159,7 @@ namespace RiMCP.Command
         }
 
         // Mirrors MainTabWindow_Work: every player pawn caches its work giver order by priority mode.
-        private static void EnableManualPriorities()
+        internal static void EnableManualPriorities()
         {
             Find.PlaySettings.useWorkPriorities = true;
             foreach (Pawn pawn in PawnsFinder.AllMapsWorldAndTemporary_Alive)

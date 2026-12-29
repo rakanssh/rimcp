@@ -13,6 +13,8 @@ namespace RiMCP.Command
         public string Mod;
         public string Type;
         public string Unsupported;
+        // Its press starts targeting that RimMCP gives the target asked for, checked as a click is.
+        public bool Targets;
 
         public bool IsMod
         {
@@ -26,13 +28,13 @@ namespace RiMCP.Command
     {
         private static readonly Assembly Game = typeof(Pawn).Assembly;
 
-        private const string AsksTarget = "It asks for a target, which RimMCP cannot check first yet.";
         private const string RitualWindow = "It opens the ritual window, which agents cannot use yet.";
 
         // Every provider in the game, so one added in an update is noticed. The generic ones (a
         // thing's, a zone's, or a lord's own options, and work givers) are judged by Origins.
         public static readonly Dictionary<string, string> Providers = new Dictionary<string, string>
         {
+            { "FloatMenuOptionProvider_DressOtherPawn", null },
             { "FloatMenuOptionProvider_Arrest", null },
             { "FloatMenuOptionProvider_BringBabyToSafety", null },
             { "FloatMenuOptionProvider_CaptureEntity", null },
@@ -52,7 +54,6 @@ namespace RiMCP.Command
             { "FloatMenuOptionProvider_DraftedMove", null },
             { "FloatMenuOptionProvider_DraftedRepair", null },
             { "FloatMenuOptionProvider_DraftedTend", null },
-            { "FloatMenuOptionProvider_DressOtherPawn", "It asks for the apparel to put on, which RimMCP cannot check first yet." },
             { "FloatMenuOptionProvider_DropEquipment", null },
             { "FloatMenuOptionProvider_EnterMapPortal", null },
             { "FloatMenuOptionProvider_Equip", null },
@@ -79,10 +80,10 @@ namespace RiMCP.Command
             { "FloatMenuOptionProvider_RescuePawn", null },
             { "FloatMenuOptionProvider_ReturnSlaveToBed", null },
             { "FloatMenuOptionProvider_Romance", null },
-            { "FloatMenuOptionProvider_StartRitual", RitualWindow },
+            { "FloatMenuOptionProvider_StartRitual", "It opens the ritual window; start it with start_ritual, the pawn as organizerId." },
             { "FloatMenuOptionProvider_Strip", null },
-            { "FloatMenuOptionProvider_Trade", "Trading opens the trade window when the pawn reaches the trader; agents cannot trade yet." },
-            { "FloatMenuOptionProvider_TransferEntity", "It asks for a holding platform, which RimMCP cannot check first yet." },
+            { "FloatMenuOptionProvider_Trade", "Trading opens the trade window when the pawn reaches the trader; trade with get_trade and trade instead." },
+            { "FloatMenuOptionProvider_TransferEntity", "It asks for a holding platform; use set_entity with platformId instead." },
             { "FloatMenuOptionProvider_Wear", null },
             { "FloatMenuOptionProvider_WorkGivers", null },
             { "FloatMenuOptionProvider_Xenogerm", null }
@@ -92,23 +93,19 @@ namespace RiMCP.Command
         // the thing clicked and its components. A comms console's calls run in the faction or ship called.
         private static readonly Dictionary<string, Func<Thing, string>> Origins = new Dictionary<string, Func<Thing, string>>
         {
-            { "Building_CommsConsole", thing => CommsConsole },
-            { "Faction", thing => CommsConsole },
-            { "PassingShip", thing => CommsConsole },
-            { "TradeShip", thing => CommsConsole },
-            { "Building_StylingStation", thing => "The styling station opens its window when the pawn reaches it; agents cannot use it yet." },
-            { "CompPilotConsole", thing => "Piloting opens the gravship's controls when the pawn reaches the console; agents cannot pilot yet." },
-            { "Building_VoidMonolith", thing => Find.Anomaly != null && Find.Anomaly.Level > 0 ? "Activating the monolith asks for confirmation when the pawn reaches it; agents cannot answer that yet." : null },
-            { "Building_CryptosleepCasket", thing => thing != null && thing.def.building != null && !thing.def.building.isPlayerEjectable && thing.Map != null && thing.Map.mapPawns.FreeColonistsSpawnedOrInPlayerEjectablePodsCount <= 1
-                ? "The game asks for confirmation when the last colonist reaches this casket; agents cannot answer that yet." : null },
-            { "CompPsylinkable", thing => RitualWindow },
-            { "LordToil_BestowingCeremony_Wait", thing => RitualWindow },
-            { "CompInteractableRocketswarmLauncher", thing => AsksTarget },
-            { "CompNociosphere", thing => AsksTarget },
-            { "CompPushable", thing => AsksTarget }
+            { "Building_CommsConsole", thing => null },
+            { "Faction", thing => null },
+            { "PassingShip", thing => null },
+            { "TradeShip", thing => "Calling a trade ship opens the trade window when the pawn reaches the console; trade with get_trade and trade instead." },
+            { "Building_StylingStation", thing => "The styling station opens its window when the pawn reaches it; restyle with style_pawn instead." },
+            { "CompPilotConsole", thing => GravshipByHand },
+            { "Building_VoidMonolith", thing => null },
+            // The last colonist's confirmation at the casket comes to get_events (Interactions.GameRaised).
+            { "Building_CryptosleepCasket", thing => null },
+            { "CompPsylinkable", thing => "It opens the linking ritual's window; use start_ritual with ritual=animaLinking, the tree as targetId and the pawn as organizerId." },
+            { "LordToil_BestowingCeremony_Wait", thing => "It opens the bestowing ceremony's window; use start_ritual with ritual=bestowing and the bestower as targetId instead." }
         };
 
-        private const string CommsConsole = "The comms console opens its conversation when the pawn reaches it; agents cannot use it yet.";
 
         public static readonly Dictionary<string, string> ButtonTypes = new Dictionary<string, string>
         {
@@ -137,38 +134,37 @@ namespace RiMCP.Command
             { "Command_SetTargetFuelLevel", null },
             { "Command_SetBedOwnerType", null },
             { "Command_SetNeuralSuperchargerAutoUse", null },
-            { "Command_BestowerCeremony", RitualWindow },
-            { "Command_Ritual", RitualWindow },
-            { "Command_LoadToTransporter", "It opens the loading window, which agents cannot use yet." },
-            { "Command_Settle", "Settling is chosen on the world map, which agents cannot use yet." }
+            { "Command_BestowerCeremony", "It opens the bestowing ceremony's window; use start_ritual with ritual=bestowing and the bestower as targetId instead." },
+            { "Command_Ritual", "It opens the ritual window; start the ritual with start_ritual (get_ideoligion lists rituals and where they can be held)." },
+            { "Command_LoadToTransporter", "It opens the loading window; load with load_transporters." },
+            { "Command_Settle", SettleReason }
         };
 
         // By any type whose code a press runs, or a base type of one: found by following buttons'
         // callbacks into the helpers they call, and ability parts into the windows they open.
         private static readonly Dictionary<string, string> ButtonOrigins = new Dictionary<string, string>
         {
-            { "CompAbilityEffect_StartRitual", RitualWindow },
-            { "Building_GravEngine", AsksTarget },
-            { "Building_OutfitStand", AsksTarget },
-            { "Building_VoidMonolith", AsksTarget },
-            { "CompHackable", AsksTarget },
-            { "CompInteractable", AsksTarget },
-            { "CompInteractable_GravshipShieldGenerator", AsksTarget },
-            { "CompPlantable", AsksTarget },
-            { "CompSealable", AsksTarget },
-            { "CompUsable", AsksTarget },
+            { "CompAbilityEffect_StartRitual", "It opens the ritual window; use start_ritual with ability (its defName) and the caster as organizerId." },
+            { "CompPilotConsole", GravshipByHand },
             { "ShipJob_Wait", WorldTarget },
-            { "CompLaunchable", WorldTarget },
+            { "CompLaunchable", "It goes on to the world map; launch with launch_transporters." },
             { "Caravan", WorldTarget },
             { "Settlement", WorldTarget },
             { "WorldGizmoUtility", WorldTarget },
-            { "AnomalyUtility", "It opens the entity codex, which agents cannot use." },
-            { "FactionGiftUtility", "It opens the gift window, which agents cannot use yet." },
+            { "AnomalyUtility", "It opens the entity codex; read it with list_entities instead." },
+            { "StudyUtility", "It picks a holding platform; use set_entity with platformId instead." },
+            { "FactionGiftUtility", "It opens the gift window; give gifts with trade (caravanId, gift=true), which previews the goodwill change. Pods give gifts with launch_transporters' give-gifts option." },
             { "CompAssignableToPawn", "It opens the owner window; use assign_owner instead." },
             { "BuildCopyCommandUtility", "It starts placing a copy on the player's screen; place copies with place_blueprint." }
         };
 
-        private const string WorldTarget = "It goes on to the world map, which agents cannot use yet.";
+        // Launch and landing run through the world-map tile picker, cutscenes and a placement mode
+        // that agents cannot drive, so the player does them by hand.
+        private const string GravshipByHand = "Launch the gravship with launch_gravship (preview first, then confirm=true), which runs the launch ritual and gives the destination; the game's confirmations come to answer_dialog, and the landing is placed with land_gravship. get_gravship shows readiness and the flight.";
+
+        private const string WorldTarget = "It goes on to the world map; order caravans there with order_caravan.";
+        internal const string WorldTargetReason = WorldTarget;
+        internal const string SettleReason = "Settling is a caravan's button on the world map; press it with order_caravan.";
         private const string DevelopmentButton = "A development-mode tool, not part of play.";
 
         private static bool DevelopmentOnly(string label)
@@ -190,7 +186,7 @@ namespace RiMCP.Command
             {
                 return reason;
             }
-            return type.StartsWith("RoyalTitlePermitWorker", StringComparison.Ordinal) ? AsksTarget : null;
+            return type.StartsWith("RoyalTitlePermitWorker", StringComparison.Ordinal) ? "Royal aid goes on to a target or the world map; use a permit with use_permit instead." : null;
         }
 
         public static ActionOrigin ForOption(FloatMenuOptionProvider provider, FloatMenuOption option, Thing clicked)
@@ -214,6 +210,17 @@ namespace RiMCP.Command
             }
             IEnumerable<Type> code = provider is FloatMenuOptionProvider_FromThing && clicked != null ? new[] { type }.Concat(Owners(clicked)) : new[] { type };
             origin.Unsupported = code.SelectMany(Lineage).Select(each => OptionOriginReason(each.Name, clicked)).FirstOrDefault(found => found != null);
+            return origin;
+        }
+
+        // A right-click option a world object gives a caravan on the world map.
+        public static ActionOrigin ForWorldOption(FloatMenuOption option)
+        {
+            ActionOrigin origin = Of(new[] { OriginType(option.action) ?? typeof(RimWorld.Planet.WorldObject) });
+            if (DevelopmentOnly(option.Label))
+            {
+                origin.Unsupported = DevelopmentButton;
+            }
             return origin;
         }
 
@@ -243,8 +250,8 @@ namespace RiMCP.Command
                 origin.Unsupported = command is Designator_Build || command is Designator_Dropdown
                     ? "It starts placing a building on the player's screen; place it with place_blueprint."
                     : command is Designator_Install
-                        ? "It starts placing the building somewhere else on the player's screen; agents cannot reinstall yet."
-                        : "A designator button: use designate.";
+                        ? "It starts placing the building somewhere else on the player's screen; move or install it with install_building."
+                        : DesignatorAdvice((Designator)command);
                 return origin;
             }
             string reason;
@@ -252,8 +259,37 @@ namespace RiMCP.Command
             {
                 reason = "RimMCP does not know this kind of button yet.";
             }
-            origin.Unsupported = reason ?? code.SelectMany(Lineage).Select(each => ButtonOriginReason(each.Name)).FirstOrDefault(found => found != null);
+            origin.Unsupported = reason ?? WindowButton(command, code) ?? code.SelectMany(Lineage).Select(each => ButtonOriginReason(each.Name)).FirstOrDefault(found => found != null);
             return origin;
+        }
+
+        // Buttons that open a window a tool replaces, told apart from their building's other
+        // buttons by label.
+        internal static string WindowButton(Verse.Command command, IEnumerable<Type> code)
+        {
+            string label = command.Label ?? "";
+            if (code.Contains(typeof(Building_GeneAssembler)) && label.StartsWith("Recombine".Translate(), StringComparison.Ordinal))
+            {
+                return "It opens the xenogerm window; create xenogerms with create_xenogerm.";
+            }
+            return null;
+        }
+
+        // Which tool does what an order button does: designate's kind, or designate_animal.
+        internal static string DesignatorAdvice(Designator designator)
+        {
+            if (designator is Designator_Hunt || designator is Designator_Tame || designator is Designator_Slaughter)
+            {
+                return "An animal order: use designate_animal.";
+            }
+            if (designator is Designator_Plan_Add || designator is Designator_Plan_Remove)
+            {
+                return "Planning: use set_plan.";
+            }
+            string kind = DesignationCommandService.KindFor(designator);
+            return kind == null
+                ? "An order agents cannot give yet."
+                : "An order: use designate with kind " + kind + ".";
         }
 
         public static Delegate Callback(Verse.Command command)
@@ -355,8 +391,22 @@ namespace RiMCP.Command
         {
             List<Type> types = code.Where(type => type != null).ToList();
             Type mod = types.FirstOrDefault(type => !IsGame(type.Assembly));
-            return new ActionOrigin { Type = types.Count == 0 ? null : types[0].Name, Mod = mod == null ? null : ModName(mod.Assembly) };
+            return new ActionOrigin
+            {
+                Type = types.Count == 0 ? null : types[0].Name,
+                Mod = mod == null ? null : ModName(mod.Assembly),
+                Targets = mod == null && types.SelectMany(Lineage).Any(type => TargetingOrigins.Contains(type.Name))
+            };
         }
+
+        // Buttons and options whose press starts targeting with a callback and the game's own checks
+        // (TargetingParameters and a validator), and those that hand the targeter a targeting source:
+        // a colonist to hack, seal, inspect, wear an outfit, use or interact; a cell to plant or push to.
+        internal static readonly HashSet<string> TargetingOrigins = new HashSet<string>
+        {
+            "CompHackable", "CompSealable", "Building_OutfitStand", "Building_GravEngine", "CompPlantable", "CompNociosphere", "CompPushable",
+            "CompUsable", "CompInteractable", "Building_VoidMonolith", "FloatMenuOptionProvider_DressOtherPawn"
+        };
 
         public static string ModName(Assembly assembly)
         {

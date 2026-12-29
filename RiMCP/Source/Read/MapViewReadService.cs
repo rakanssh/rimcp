@@ -55,6 +55,10 @@ namespace RiMCP.Read
                 { 'm', "mine" },
                 { 'c', "cut plant" },
                 { 'h', "harvest or chop wood" },
+                { 'a', "hunt, tame, slaughter or release an animal" },
+                { 's', "smooth" },
+                { 'f', "remove floor" },
+                { 'x', "strip" },
                 { 'u', "haul" },
                 { 'o', "other order" },
                 { '-', "no order" }
@@ -62,7 +66,7 @@ namespace RiMCP.Read
         };
 
         // When a cell has several orders, the first in this list is shown.
-        private const string DesignationPrecedence = "dmchuo-";
+        private const string DesignationPrecedence = "dmchasfxuo-";
 
         public static BridgeResponse GetMapView(BridgeRequest request, RouteMatch route)
         {
@@ -73,12 +77,18 @@ namespace RiMCP.Read
             int width = Math.Min(Size(query, "width"), map.Size.x);
             int height = Math.Min(Size(query, "height"), map.Size.z);
             List<Layer> layers = new List<Layer>();
+            bool terrain = false;
             foreach (string name in query.List("layers"))
             {
+                if (string.Equals(name, "terrain", StringComparison.OrdinalIgnoreCase))
+                {
+                    terrain = true;
+                    continue;
+                }
                 Layer layer = Layers.FirstOrDefault(candidate => string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
                 if (layer == null)
                 {
-                    throw new BridgeException(400, "Unknown layer '" + name + "'. Supported layers: " + string.Join(", ", Layers.Select(candidate => candidate.Name).ToArray()) + ".");
+                    throw new BridgeException(400, "Unknown layer '" + name + "'. Supported layers: " + string.Join(", ", Layers.Select(candidate => candidate.Name).ToArray()) + ", terrain.");
                 }
                 if (!layers.Contains(layer))
                 {
@@ -108,6 +118,11 @@ namespace RiMCP.Read
                 layerDtos[layer.Name] = LayerDto(layer, Grid.Draw(x0, z0, width, height, cell => cell.Fogged(map) ? '?' : layer.Symbol(cell, map)));
             }
 
+            if (terrain)
+            {
+                layerDtos["terrain"] = TerrainLayer(map, x0, z0, width, height);
+            }
+
             return ReadEnvelope.Ok(context, Dto.Obj(
                 Dto.Field("origin", Dto.Obj(Dto.Field("x", x0), Dto.Field("z", z0))),
                 Dto.Field("width", width),
@@ -115,6 +130,60 @@ namespace RiMCP.Read
                 Dto.Field("rows", view.Rows),
                 Dto.Field("legend", Legend(meanings, view)),
                 Dto.Field("layers", layerDtos.Count == 0 ? null : layerDtos)));
+        }
+
+        // The terrain def of each cell, one letter per def in this view, most common first; the
+        // legend gives each def with what it does to a room's cleanliness and beauty and to walking.
+        private const string TerrainSymbols = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+        private static object TerrainLayer(Map map, int x0, int z0, int width, int height)
+        {
+            Dictionary<TerrainDef, int> counts = new Dictionary<TerrainDef, int>();
+            for (int x = x0; x < x0 + width; x++)
+            {
+                for (int z = z0; z < z0 + height; z++)
+                {
+                    IntVec3 cell = new IntVec3(x, 0, z);
+                    if (!cell.Fogged(map))
+                    {
+                        TerrainDef def = cell.GetTerrain(map);
+                        counts[def] = (counts.TryGetValue(def, out int count) ? count : 0) + 1;
+                    }
+                }
+            }
+            List<TerrainDef> order = counts.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key.defName, StringComparer.Ordinal).Select(pair => pair.Key).ToList();
+            Dictionary<TerrainDef, char> symbols = new Dictionary<TerrainDef, char>();
+            Dictionary<string, object> legend = new Dictionary<string, object>();
+            for (int i = 0; i < order.Count; i++)
+            {
+                char symbol = i < TerrainSymbols.Length ? TerrainSymbols[i] : '&';
+                symbols[order[i]] = symbol;
+                if (i < TerrainSymbols.Length)
+                {
+                    legend[symbol.ToString()] = TerrainMeaning(order[i]);
+                }
+            }
+            if (order.Count > TerrainSymbols.Length)
+            {
+                legend["&"] = "other terrain (more kinds than letters in this view)";
+            }
+            Grid grid = Grid.Draw(x0, z0, width, height, cell => cell.Fogged(map) ? '?' : symbols[cell.GetTerrain(map)]);
+            if (grid.Counts.ContainsKey('?'))
+            {
+                legend["?"] = "unexplored";
+            }
+            return Dto.Obj(Dto.Field("rows", grid.Rows), Dto.Field("legend", legend));
+        }
+
+        internal static object TerrainMeaning(TerrainDef def)
+        {
+            return Dto.Obj(
+                Dto.Field("terrain", def.defName),
+                Dto.Field("label", def.LabelCap.ToString()),
+                Dto.Field("floor", def.IsFloor ? (object)true : null),
+                Dto.Field("cleanliness", (float)Math.Round(def.GetStatValueAbstract(StatDefOf.Cleanliness), 2)),
+                Dto.Field("beauty", (float)Math.Round(def.GetStatValueAbstract(StatDefOf.Beauty), 2)),
+                Dto.Field("pathCost", def.pathCost));
         }
 
         // A layer reports how many explored cells it marks; its rows are left out when it marks none,
@@ -288,6 +357,22 @@ namespace RiMCP.Read
             if (def == DesignationDefOf.HarvestPlant)
             {
                 return 'h';
+            }
+            if (def == DesignationDefOf.Hunt || def == DesignationDefOf.Tame || def == DesignationDefOf.Slaughter || def == DesignationDefOf.ReleaseAnimalToWild)
+            {
+                return 'a';
+            }
+            if (def == DesignationDefOf.SmoothFloor || def == DesignationDefOf.SmoothWall)
+            {
+                return 's';
+            }
+            if (def == DesignationDefOf.RemoveFloor)
+            {
+                return 'f';
+            }
+            if (def == DesignationDefOf.Strip)
+            {
+                return 'x';
             }
             return def == DesignationDefOf.Haul ? 'u' : 'o';
         }

@@ -94,6 +94,153 @@ namespace RiMCP.Command
                 IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.Deconstruct),
                 Refusal = thing => "This cannot be deconstructed."
             },
+            // Claiming takes a building that is not the colony's: abandoned, or an enemy's that
+            // no one guards (Thing.ClaimableBy says so).
+            new DesignationKind
+            {
+                Name = "claim",
+                Targets = ThingRequestGroup.BuildingArtificial,
+                Designator = () => new Designator_Claim(),
+                IsCandidate = (thing, tool) => thing.def.Claimable,
+                IsSatisfied = (thing, tool) => thing.Faction == Faction.OfPlayer,
+                Refusal = thing => thing.def.Claimable ? "This cannot be claimed now." : "This cannot be claimed."
+            },
+            new DesignationKind
+            {
+                Name = "strip",
+                Targets = ThingRequestGroup.Everything,
+                Designator = () => new Designator_Strip(),
+                IsCandidate = (thing, tool) => (thing is Pawn || thing is Corpse) && StrippableUtility.CanBeStrippedByColony(thing),
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.Strip),
+                Refusal = thing => "Nothing to strip from this."
+            },
+            new DesignationKind
+            {
+                Name = "open",
+                Targets = ThingRequestGroup.Everything,
+                Designator = () => new Designator_Open(),
+                IsCandidate = (thing, tool) => thing is IOpenable,
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.Open),
+                Refusal = thing => thing is IOpenable ? "This cannot be opened now." : "Only things like caskets and crates can be opened."
+            },
+            // Uninstalling packs a colony building to carry; install_building then places it.
+            new DesignationKind
+            {
+                Name = "uninstall",
+                Targets = ThingRequestGroup.BuildingArtificial,
+                Designator = () => new Designator_Uninstall(),
+                IsCandidate = (thing, tool) => thing.def.Minifiable,
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.Uninstall),
+                Refusal = thing => thing.def.Minifiable ? "This cannot be uninstalled now." : "This building cannot be uninstalled."
+            },
+            new DesignationKind
+            {
+                Name = "releaseToWild",
+                Targets = ThingRequestGroup.Pawn,
+                Designator = () => new Designator_ReleaseAnimalToWild(),
+                IsCandidate = (thing, tool) => thing is Pawn && ((Pawn)thing).IsAnimal && thing.Faction == Faction.OfPlayer,
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.ReleaseAnimalToWild),
+                Refusal = thing => "Only the colony's animals can be released to the wild."
+            },
+            // Smoothing and floor removal are marked on cells, so they take rects only.
+            new DesignationKind
+            {
+                Name = "smoothFloor",
+                CellDesignator = () => new Designator_SmoothFloors(),
+                IsCellCandidate = (map, cell) => cell.GetAffordances(map).Contains(TerrainAffordanceDefOf.SmoothableStone),
+                IsCellSatisfied = (map, cell) => map.designationManager.DesignationAt(cell, DesignationDefOf.SmoothFloor) != null,
+                CellRefusal = "This floor cannot be smoothed."
+            },
+            new DesignationKind
+            {
+                Name = "smoothWall",
+                CellDesignator = () => new Designator_SmoothWalls(),
+                IsCellCandidate = (map, cell) => cell.GetEdifice(map) != null && cell.GetEdifice(map).def.IsSmoothable,
+                IsCellSatisfied = (map, cell) => map.designationManager.DesignationAt(cell, DesignationDefOf.SmoothWall) != null,
+                CellRefusal = "This wall cannot be smoothed."
+            },
+            new DesignationKind
+            {
+                Name = "removeFloor",
+                CellDesignator = () => new Designator_RemoveFloor(),
+                IsCellCandidate = (map, cell) => map.terrainGrid.CanRemoveTopLayerAt(cell),
+                IsCellSatisfied = (map, cell) => map.designationManager.DesignationAt(cell, DesignationDefOf.RemoveFloor) != null,
+                CellRefusal = "This floor cannot be removed."
+            },
+            // Painting (structure colours) and its removal, on buildings and on floors.
+            new DesignationKind
+            {
+                Name = "paint",
+                Targets = ThingRequestGroup.BuildingArtificial,
+                NeedsColor = true,
+                Designator = () => Painting(new Designator_PaintBuilding()),
+                IsCandidate = (thing, tool) => thing.def.building != null && thing.def.building.paintable,
+                IsSatisfied = (thing, tool) => (thing is Building && ((Building)thing).PaintColorDef == color && !HasDesignation(thing, DesignationDefOf.RemovePaintBuilding))
+                    || PaintOrder(thing.Map.designationManager.DesignationOn(thing, DesignationDefOf.PaintBuilding)),
+                Refusal = thing => "This building cannot be painted."
+            },
+            new DesignationKind
+            {
+                Name = "removePaint",
+                Targets = ThingRequestGroup.BuildingArtificial,
+                Designator = () => new Designator_RemovePaint(),
+                IsCandidate = (thing, tool) => thing is Building && (((Building)thing).PaintColorDef != null || HasDesignation(thing, DesignationDefOf.PaintBuilding)),
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.RemovePaintBuilding),
+                Refusal = thing => "This building is not painted."
+            },
+            new DesignationKind
+            {
+                Name = "extractTree",
+                Targets = ThingRequestGroup.Plant,
+                Designator = () => new Designator_ExtractTree(),
+                IsCandidate = (thing, tool) => thing.def.plant != null && thing.def.plant.IsTree,
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.ExtractTree),
+                Refusal = thing => "This tree cannot be extracted now."
+            },
+            new DesignationKind
+            {
+                Name = "extractSkull",
+                Targets = ThingRequestGroup.Corpse,
+                Designator = () => new Designator_ExtractSkull(),
+                IsCandidate = (thing, tool) => thing is Corpse && ((Corpse)thing).InnerPawn != null && ((Corpse)thing).InnerPawn.RaceProps.Humanlike,
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.ExtractSkull),
+                Refusal = thing => "No skull can be extracted from this."
+            },
+            new DesignationKind
+            {
+                Name = "ejectFuel",
+                Targets = ThingRequestGroup.BuildingArtificial,
+                Designator = () => new Designator_EjectFuel(),
+                IsCandidate = (thing, tool) => thing.TryGetComp<CompRefuelable>() != null,
+                IsSatisfied = (thing, tool) => HasDesignation(thing, DesignationDefOf.EjectFuel),
+                Refusal = thing => "This holds no fuel to eject."
+            },
+            new DesignationKind
+            {
+                Name = "paintFloor",
+                NeedsColor = true,
+                CellDesignator = () => Painting(new Designator_PaintFloor()),
+                IsCellCandidate = (map, cell) => map.terrainGrid.TerrainAt(cell).isPaintable,
+                IsCellSatisfied = (map, cell) => (map.terrainGrid.ColorAt(cell) == color && map.designationManager.DesignationAt(cell, DesignationDefOf.RemovePaintFloor) == null)
+                    || PaintOrder(map.designationManager.DesignationAt(cell, DesignationDefOf.PaintFloor)),
+                CellRefusal = "This floor cannot be painted."
+            },
+            new DesignationKind
+            {
+                Name = "removeFloorPaint",
+                CellDesignator = () => new Designator_RemoveFloorPaint(),
+                IsCellCandidate = (map, cell) => map.terrainGrid.ColorAt(cell) != null || map.designationManager.DesignationAt(cell, DesignationDefOf.PaintFloor) != null,
+                IsCellSatisfied = (map, cell) => map.designationManager.DesignationAt(cell, DesignationDefOf.RemovePaintFloor) != null,
+                CellRefusal = "This floor is not painted."
+            },
+            new DesignationKind
+            {
+                Name = "removeFoundation",
+                CellDesignator = () => new Designator_RemoveFoundation(),
+                IsCellCandidate = (map, cell) => map.terrainGrid.CanRemoveFoundationAt(cell),
+                IsCellSatisfied = (map, cell) => map.designationManager.DesignationAt(cell, DesignationDefOf.RemoveFoundation) != null,
+                CellRefusal = "There is no foundation to remove here."
+            },
             // Cancel removes the orders on a thing, or a blueprint or frame itself. It holds once
             // the game's cancel tool finds nothing left to cancel.
             new DesignationKind
@@ -107,6 +254,47 @@ namespace RiMCP.Command
             }
         };
 
+        // The kind whose tool is each order designator, by type name, so no designator (and its
+        // textures) need be made to ask. Smooth surface does both kinds of smoothing.
+        private static readonly Dictionary<string, string> KindsByTool = new Dictionary<string, string>
+        {
+            { "Designator_Forbid", "forbid" },
+            { "Designator_Unforbid", "unforbid" },
+            { "Designator_Haul", "haul" },
+            { "Designator_PlantsCut", "cut" },
+            { "Designator_PlantsHarvest", "harvest" },
+            { "Designator_PlantsHarvestWood", "chopWood" },
+            { "Designator_Mine", "mine" },
+            { "Designator_MineVein", "mine" },
+            { "Designator_Deconstruct", "deconstruct" },
+            { "Designator_Claim", "claim" },
+            { "Designator_Strip", "strip" },
+            { "Designator_Open", "open" },
+            { "Designator_Uninstall", "uninstall" },
+            { "Designator_ReleaseAnimalToWild", "releaseToWild" },
+            { "Designator_SmoothFloors", "smoothFloor" },
+            { "Designator_SmoothWalls", "smoothWall" },
+            { "Designator_SmoothSurface", "smoothFloor or smoothWall" },
+            { "Designator_RemoveFloor", "removeFloor" },
+            { "Designator_PaintBuilding", "paint" },
+            { "Designator_RemovePaint", "removePaint" },
+            { "Designator_PaintFloor", "paintFloor" },
+            { "Designator_RemoveFloorPaint", "removeFloorPaint" },
+            { "Designator_ExtractTree", "extractTree" },
+            { "Designator_ExtractSkull", "extractSkull" },
+            { "Designator_EjectFuel", "ejectFuel" },
+            { "Designator_RemoveFoundation", "removeFoundation" },
+            { "Designator_Cancel", "cancel" }
+        };
+
+        internal static string KindFor(Designator designator)
+        {
+            string kind;
+            return KindsByTool.TryGetValue(designator.GetType().Name, out kind) ? kind : null;
+        }
+
+        private const int MaxAllMap = 3600;
+
         public static BridgeResponse Designate(BridgeRequest request, RouteMatch route)
         {
             DesignateBody body = CommandUtil.ReadBody<DesignateBody>(request);
@@ -117,14 +305,37 @@ namespace RiMCP.Command
             }
             bool byIds = body.ThingIds != null && body.ThingIds.Length > 0;
             bool byRects = body.Rects != null && body.Rects.Length > 0;
-            if (byIds == byRects)
+            if (kind.CellDesignator != null && (byIds || !string.IsNullOrWhiteSpace(body.DefName)))
             {
-                throw new CommandException(400, "Give either thingIds or rects.");
+                throw new CommandException(400, kind.Name + " is marked on cells: give rects, without thingIds or defName.");
+            }
+            bool allMap = body.AllMap == true;
+            if (allMap && (byIds || byRects || string.IsNullOrWhiteSpace(body.DefName)))
+            {
+                throw new CommandException(400, "allMap marks every explored thing of defName on the map: give defName, without thingIds or rects.");
+            }
+            if (!allMap && byIds == byRects)
+            {
+                throw new CommandException(400, "Give either thingIds or rects, or allMap with defName.");
             }
 
+            if (!kind.NeedsColor && !string.IsNullOrWhiteSpace(body.Color))
+            {
+                throw new CommandException(400, "color is only for paint and paintFloor.");
+            }
+            color = kind.NeedsColor ? ResolveColor(body.Color) : null;
             CommandContext context = CommandUtil.ContextFor(body.MapId);
             CommandUtil.RequireCurrentMap(context);
             Map map = context.Map;
+            Designator offered = kind.CellDesignator != null ? kind.CellDesignator() : kind.Designator();
+            if (!offered.Visible)
+            {
+                throw new CommandException(409, "The game does not offer " + kind.Name + " now (it needs a DLC, research, or a precept).");
+            }
+            if (kind.CellDesignator != null)
+            {
+                return DesignateCells(context, kind, body.Rects);
+            }
             Designator designator = kind.Designator();
             ThingDef defFilter = string.IsNullOrWhiteSpace(body.DefName) ? null : CommandUtil.ResolveDef<ThingDef>(body.DefName, "defName", "Thing");
 
@@ -133,7 +344,8 @@ namespace RiMCP.Command
             List<Thing> considered = new List<Thing>();
             List<Thing> designated = new List<Thing>();
             List<string> refusals = new List<string>();
-            int applied = 0, satisfied = 0, rejected = 0, outside = 0, skipped = 0;
+            int applied = 0, satisfied = 0, rejected = 0, outside = 0, skipped = 0, cellOrders = 0, notApplicable = 0;
+            string[] notApplicableReasons = null;
             Action<string, Thing> record = (id, thing) =>
             {
                 string reason = thing == null ? "No such " + (kind.Targets == ThingRequestGroup.Plant ? "plant" : kind.Targets == ThingRequestGroup.HaulableEver ? "item" : "thing") + " on this map." : null;
@@ -190,30 +402,158 @@ namespace RiMCP.Command
             else
             {
                 // A building covering several cells is listed in each of them, hence Distinct.
-                List<Thing> inCells = CommandCells.FromRects(body.Rects, map, "rects", out outside)
-                    .Where(cell => !cell.Fogged(map))
-                    .SelectMany(cell => cell.GetThingList(map))
-                    .Distinct()
-                    .Where(thing => thing.Spawned && kind.IsCandidate(thing, designator) && (defFilter == null || thing.def == defFilter))
+                List<Thing> matched = (allMap
+                        ? map.listerThings.ThingsOfDef(defFilter).Where(thing => !thing.Position.Fogged(map))
+                        : CommandCells.FromRects(body.Rects, map, "rects", out outside)
+                            .Where(cell => !cell.Fogged(map))
+                            .SelectMany(cell => cell.GetThingList(map))
+                            .Distinct())
+                    .Where(thing => thing.Spawned && (defFilter == null || thing.def == defFilter))
                     .OrderBy(thing => thing.thingIDNumber)
                     .ToList();
+                if (matched.Count > MaxAllMap)
+                {
+                    throw new CommandException(400, "There are " + matched.Count + " of them; at most " + MaxAllMap + " per call. Give rects to split them.");
+                }
+                List<Thing> inCells = matched.Where(thing => kind.IsCandidate(thing, designator)).ToList();
+                // Things the tool passes over when dragged are not dropped silently: those of the
+                // named def are rejected with the reason, and otherwise those of the kind's group
+                // are counted, with the reasons.
+                ThingRequest group = ThingRequest.ForGroup(kind.Targets);
+                List<Thing> passedOver = matched.Where(thing => !kind.IsCandidate(thing, designator) && (defFilter != null || group.Accepts(thing))).ToList();
+                if (defFilter != null)
+                {
+                    inCells.AddRange(passedOver);
+                    inCells = inCells.OrderBy(thing => thing.thingIDNumber).ToList();
+                }
+                else if (passedOver.Count > 0)
+                {
+                    notApplicable = passedOver.Count;
+                    notApplicableReasons = passedOver.Select(thing => NotCandidateReason(kind, thing)).Distinct().Take(3).ToArray();
+                }
                 skipped = Math.Max(0, inCells.Count - MaxTargets);
                 foreach (Thing thing in inCells.Take(MaxTargets))
                 {
-                    record(ReadUtil.ThingId(thing), thing);
+                    if (kind.IsCandidate(thing, designator))
+                    {
+                        record(ReadUtil.ThingId(thing), thing);
+                    }
+                    else
+                    {
+                        string reason = NotCandidateReason(kind, thing);
+                        considered.Add(thing);
+                        rejected++;
+                        if (refusals.Count < 3 && !refusals.Contains(reason))
+                        {
+                            refusals.Add(reason);
+                        }
+                        results.Add(Dto.Obj(
+                            Dto.Field("id", ReadUtil.ThingId(thing)),
+                            Dto.Field("def", SummaryDto.Def(thing.def)),
+                            Dto.Field("outcome", "rejected"),
+                            Dto.Field("reason", reason)));
+                    }
+                }
+                // Orders marked on cells rather than things (mining, smoothing, floor removal) are
+                // cancelled by the cancel tool on the cell.
+                if (kind.Name == "cancel" && defFilter == null)
+                {
+                    foreach (IntVec3 cell in CommandCells.FromRects(body.Rects, map, "rects", out outside).Where(cell => !cell.Fogged(map)))
+                    {
+                        if (map.designationManager.AllDesignationsAt(cell).Any(each => each.def.targetType == TargetType.Cell && each.def.designateCancelable))
+                        {
+                            designator.DesignateSingleCell(cell);
+                            cellOrders++;
+                        }
+                    }
                 }
             }
 
             string what = kind.Targets == ThingRequestGroup.Plant ? "plant" : kind.Targets == ThingRequestGroup.HaulableEver ? "item" : "thing";
             AgentLog.Counted(Designated(kind.Name, AgentLog.Count(designated, what), true), Designated(kind.Name, considered.Count == 0 ? null : AgentLog.Count(considered, what), false), applied, satisfied, rejected, string.Join("; ", refusals.ToArray()), designated);
+            if (cellOrders > 0)
+            {
+                AgentLog.Done("Cancelled the orders on " + cellOrders + (cellOrders == 1 ? " cell" : " cells"));
+            }
+            return CommandEnvelope.Ok(context, applied + cellOrders > 0, Dto.Obj(
+                Dto.Field("kind", kind.Name),
+                Dto.Field("applied", applied),
+                Dto.Field("alreadySatisfied", satisfied),
+                Dto.Field("rejectedCount", rejected),
+                Dto.Field("results", results.ToArray()),
+                Dto.Field("cellsCancelled", cellOrders > 0 ? (object)cellOrders : null),
+                Dto.Field("notApplicable", notApplicable > 0 ? (object)notApplicable : null),
+                Dto.Field("notApplicableReasons", notApplicableReasons),
+                Dto.Field("notProcessed", skipped > 0 ? (object)skipped : null),
+                Dto.Field("outsideMap", outside > 0 ? (object)outside : null)));
+        }
+
+        // A cell order on every cell of the rectangles it applies to, as dragging the tool does.
+        private static BridgeResponse DesignateCells(CommandContext context, DesignationKind kind, CellRectBody[] rects)
+        {
+            Map map = context.Map;
+            Designator designator = kind.CellDesignator();
+            AgentLog.About(Designated(kind.Name, null, false));
+            int outside;
+            List<IntVec3> cells = CommandCells.FromRects(rects, map, "rects", out outside).Where(cell => !cell.Fogged(map)).ToList();
+            List<object> results = new List<object>();
+            List<string> refusals = new List<string>();
+            int applied = 0, satisfied = 0, rejected = 0, notCandidates = 0;
+            List<IntVec3> considered = cells.Where(cell => kind.IsCellCandidate == null || kind.IsCellCandidate(map, cell) || kind.IsCellSatisfied(map, cell)).ToList();
+            notCandidates = cells.Count - considered.Count;
+            int skipped = Math.Max(0, considered.Count - MaxTargets);
+            foreach (IntVec3 cell in considered.Take(MaxTargets))
+            {
+                string reason = null;
+                string outcome;
+                if (kind.IsCellSatisfied(map, cell))
+                {
+                    outcome = "alreadySatisfied";
+                }
+                else
+                {
+                    AcceptanceReport report = designator.CanDesignateCell(cell);
+                    if (report.Accepted)
+                    {
+                        designator.DesignateSingleCell(cell);
+                        outcome = "applied";
+                    }
+                    else
+                    {
+                        reason = string.IsNullOrWhiteSpace(report.Reason) ? kind.CellRefusal : report.Reason.StripTags();
+                        outcome = "rejected";
+                        if (refusals.Count < 3 && !refusals.Contains(reason))
+                        {
+                            refusals.Add(reason);
+                        }
+                    }
+                }
+                applied += outcome == "applied" ? 1 : 0;
+                satisfied += outcome == "alreadySatisfied" ? 1 : 0;
+                rejected += outcome == "rejected" ? 1 : 0;
+                // Every cell of a large floor would swamp the reply: only refusals are listed.
+                if (outcome == "rejected")
+                {
+                    results.Add(Dto.Obj(Dto.Field("cell", ReadUtil.Cell(cell)), Dto.Field("outcome", outcome), Dto.Field("reason", reason)));
+                }
+            }
+            string cellsText = considered.Count == 0 ? null : considered.Count + (considered.Count == 1 ? " cell" : " cells");
+            AgentLog.Counted(Designated(kind.Name, applied + (applied == 1 ? " cell" : " cells"), true), Designated(kind.Name, cellsText, false), applied, satisfied, rejected, string.Join("; ", refusals.ToArray()));
             return CommandEnvelope.Ok(context, applied > 0, Dto.Obj(
                 Dto.Field("kind", kind.Name),
                 Dto.Field("applied", applied),
                 Dto.Field("alreadySatisfied", satisfied),
                 Dto.Field("rejectedCount", rejected),
                 Dto.Field("results", results.ToArray()),
+                Dto.Field("notApplicable", notCandidates > 0 ? (object)notCandidates : null),
                 Dto.Field("notProcessed", skipped > 0 ? (object)skipped : null),
                 Dto.Field("outsideMap", outside > 0 ? (object)outside : null)));
+        }
+
+        private static string NotCandidateReason(DesignationKind kind, Thing thing)
+        {
+            string reason = kind.Refusal == null ? null : kind.Refusal(thing);
+            return string.IsNullOrWhiteSpace(reason) ? thing.LabelCap.ToString().StripTags() + " cannot take this order." : reason;
         }
 
         private static string Apply(Designator designator, DesignationKind kind, Thing thing, out string reason)
@@ -273,6 +613,9 @@ namespace RiMCP.Command
             {
                 case "forbid": return (done ? "Forbade " : "Forbid ") + (things ?? "things");
                 case "unforbid": return (done ? "Allowed " : "Allow ") + (things ?? "things");
+                case "claim": return (done ? "Claimed " : "Claim ") + (things ?? "buildings");
+                case "open": return (done ? "Marked " : "Mark ") + (things ?? "things") + " to be opened";
+                case "releaseToWild": return (done ? "Marked " : "Mark ") + (things ?? "animals") + " for release to the wild";
                 case "cancel": return things == null ? "Cancel orders" : (done ? "Cancelled" : "Cancel") + " the orders on " + things;
                 default: return (done ? "Marked " : "Mark ") + (things ?? "things") + " for " + Purpose(kind);
             }
@@ -288,18 +631,69 @@ namespace RiMCP.Command
                 case "chopWood": return "chopping";
                 case "mine": return "mining";
                 case "deconstruct": return "deconstruction";
+                case "strip": return "stripping";
+                case "uninstall": return "uninstalling";
+                case "smoothFloor": return "floor smoothing";
+                case "smoothWall": return "wall smoothing";
+                case "removeFloor": return "floor removal";
+                case "paint": return "painting";
+                case "removePaint": return "paint removal";
+                case "paintFloor": return "floor painting";
+                case "removeFloorPaint": return "floor paint removal";
+                case "extractTree": return "tree extraction";
+                case "extractSkull": return "skull extraction";
+                case "ejectFuel": return "fuel ejection";
+                case "removeFoundation": return "foundation removal";
                 default: return kind;
             }
+        }
+
+        // The colour of this call's paint order; calls run one at a time on the main thread.
+        private static ColorDef color;
+
+        private static Designator Painting(Designator_Paint tool)
+        {
+            PaintColor.SetValue(tool, color);
+            return tool;
+        }
+
+        private static readonly System.Reflection.FieldInfo PaintColor = typeof(Designator_Paint).GetField("colorDef", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+
+        private static bool PaintOrder(Designation designation)
+        {
+            return designation != null && designation.colorDef == color;
+        }
+
+        // The colours the paint tools offer (Designator_Paint.Colors).
+        internal static List<ColorDef> PaintColors()
+        {
+            return DefDatabase<ColorDef>.AllDefs.Where(each => each.colorType == ColorType.Structure).OrderBy(each => each.displayOrder).ToList();
+        }
+
+        private static ColorDef ResolveColor(string name)
+        {
+            List<ColorDef> colors = PaintColors();
+            ColorDef found = colors.FirstOrDefault(each => string.Equals(each.defName, (name ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
+            if (found == null)
+            {
+                throw new CommandException(400, "Painting needs color, one of: " + string.Join(", ", colors.Select(each => each.defName).ToArray()) + ".");
+            }
+            return found;
         }
 
         private sealed class DesignationKind
         {
             public string Name;
+            public bool NeedsColor;
             public ThingRequestGroup Targets;
             public Func<Designator> Designator;
             public Func<Thing, Designator, bool> IsCandidate;
             public Func<Thing, Designator, bool> IsSatisfied;
             public Func<Thing, string> Refusal;
+            public Func<Designator> CellDesignator;
+            public Func<Map, IntVec3, bool> IsCellCandidate;
+            public Func<Map, IntVec3, bool> IsCellSatisfied;
+            public string CellRefusal;
         }
 
         [DataContract]
@@ -317,8 +711,14 @@ namespace RiMCP.Command
             [DataMember(Name = "rects")]
             public CellRectBody[] Rects { get; set; }
 
+            [DataMember(Name = "allMap")]
+            public bool? AllMap { get; set; }
+
             [DataMember(Name = "defName")]
             public string DefName { get; set; }
+
+            [DataMember(Name = "color")]
+            public string Color { get; set; }
         }
     }
 }

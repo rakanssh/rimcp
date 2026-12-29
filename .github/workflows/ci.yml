@@ -14,10 +14,10 @@ jobs:
     timeout-minutes: 20
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-      # RimWorld 1.6 reference assemblies, which Ludeon permits using for reference. The mod is
-      # built against 1.6 so the same assembly also runs on 1.7.
-      RIMWORLD_REF_VERSION: '1.6.4871'
-      RIMWORLD_REF_SHA256: '81b168db70a9aceaeab293b1519bb695bc5167f4510966a45f7ff38cb236f54e'
+      # RimWorld 1.7 reference assemblies, which Ludeon permits using for reference. The mod is
+      # built for 1.7's .NET 10 runtime.
+      RIMWORLD_REF_VERSION: '1.7.5028'
+      RIMWORLD_REF_SHA256: '262653fde783b6dbecbd2d983da9ab9cc85bb01ea8036bb66feed9d32f977b04'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,17 +25,17 @@ jobs:
 
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
 
       - name: Fetch RimWorld reference assemblies
         run: |
           package="$RUNNER_TEMP/rimworld-ref.nupkg"
           curl -sSfL -o "$package" "https://api.nuget.org/v3-flatcontainer/krafs.rimworld.ref/$RIMWORLD_REF_VERSION/krafs.rimworld.ref.$RIMWORLD_REF_VERSION.nupkg"
           echo "$RIMWORLD_REF_SHA256  $package" | sha256sum --check
-          unzip -q "$package" 'ref/net472/*' -d "$RUNNER_TEMP/rimworld-ref"
+          unzip -q "$package" 'ref/net10.0/*' -d "$RUNNER_TEMP/rimworld-ref"
 
       - name: Build
-        run: dotnet build RiMCP/Source/RiMCP.csproj -c Release -p:RimWorldManagedPath="$RUNNER_TEMP/rimworld-ref/ref/net472"
+        run: dotnet build RiMCP/Source/RiMCP.csproj -c Release -p:RimWorldManagedPath="$RUNNER_TEMP/rimworld-ref/ref/net10.0"
 
   helper:
     name: Check the MCP helper

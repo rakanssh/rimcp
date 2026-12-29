@@ -16,6 +16,7 @@ namespace RiMCP.Command
     {
         private const int MaxPlacements = 50;
         private const int MaxCheckSide = 20;
+        private const int MaxAreaSide = 50;
         private const int MaxListedFits = 50;
         private const int MaxListedPerReason = 10;
 
@@ -66,7 +67,13 @@ namespace RiMCP.Command
             {
                 foreach (IntVec3 cell in positions)
                 {
-                    string reason = building.CannotPlaceAt(cell);
+                    // The build tool accepts placing a building over its own identical blueprint
+                    // (it replaces it), but place_blueprint reports that as already satisfied.
+                    Thing existing = cell.Fogged(map) ? null : building.Existing(cell, map);
+                    string reason = existing != null
+                        ? "Already there: " + ReadUtil.ThingId(existing) + " (" + BuildPlacement.StateOf(existing) + ")."
+                        : !cell.Fogged(map) && building.FloorLaid(cell, map) ? "Already there: the floor is laid."
+                        : building.CannotPlaceAt(cell);
                     if (reason == null)
                     {
                         fits.Add(cell);
@@ -95,7 +102,11 @@ namespace RiMCP.Command
                         Dto.Field("positions", pair.Value.Take(MaxListedPerReason).Select(Position).ToArray())))
                     .ToArray()),
                 Dto.Field("outsideMap", outside > 0 ? (object)outside : null),
-                Dto.Field("blockers", unavailable == null ? Blockers.ToArray(BuildPlacement.BuildBlockers(map, new[] { building })) : null)));
+                Dto.Field("blockers", unavailable == null ? Blockers.ToArray(BuildPlacement.BuildBlockers(map, new[] { building })) : null),
+                Dto.Field("windPath", WindPath.IsWindTurbine(building.Def) && width == 1 && height == 1 ? WindPath.Describe(map, new IntVec3(x.Value, 0, z.Value), building.Rotation, ((ThingDef)building.Def).size) : null),
+                Dto.Field("warnings", width == 1 && height == 1 && !building.IsFloor ? Layout.Warnings(map, building.Def, new IntVec3(x.Value, 0, z.Value), building.Rotation) : null),
+                Dto.Field("temperatureControl", width == 1 && height == 1 ? TempControl.Preview(map, building.Def, new IntVec3(x.Value, 0, z.Value), building.Rotation) : null),
+                Dto.Field("power", width == 1 && height == 1 ? PowerLink.Preview(map, building.Def, new IntVec3(x.Value, 0, z.Value)) : null)));
         }
 
         // Each placement is checked and placed in order, so a later one cannot overlap an earlier
@@ -127,10 +138,23 @@ namespace RiMCP.Command
                     throw new CommandException(400, "Each placement needs def, x, and z (" + field.TrimEnd('.') + ").");
                 }
                 buildings[i] = BuildPlacement.Resolve(placement.Def, placement.Stuff, placement.Rotation, field);
+                int width = placement.Width ?? 1, height = placement.Height ?? 1;
+                if (width < 1 || height < 1 || width > MaxAreaSide || height > MaxAreaSide)
+                {
+                    throw new CommandException(400, "Fields '" + field + "width' and '" + field + "height' must be 1 to " + MaxAreaSide + ".");
+                }
+                if ((width > 1 || height > 1) && buildings[i].Def.Size != IntVec2.One)
+                {
+                    throw new CommandException(400, buildings[i].Def.LabelCap + " covers more than one cell; place it at one position, without " + field + "width or height.");
+                }
+            }
+            if (body.Placements.Sum(placement => (placement.Width ?? 1) * (placement.Height ?? 1)) > MaxAreaSide * MaxAreaSide)
+            {
+                throw new CommandException(400, "At most " + (MaxAreaSide * MaxAreaSide) + " cells per call.");
             }
             // The material counts only when given: the game's default depends on what the colony has.
             RequestKey key = RequestKey.For("place_blueprint", requestId, map, string.Join(";", buildings.Select((building, i) =>
-                building.Def.defName + "," + (string.IsNullOrWhiteSpace(body.Placements[i].Stuff) ? "" : building.Stuff.defName) + "," + BuildPlacement.RotationName(building.Rotation) + "," + body.Placements[i].X + "," + body.Placements[i].Z).ToArray()));
+                building.Def.defName + "," + (string.IsNullOrWhiteSpace(body.Placements[i].Stuff) ? "" : building.Stuff.defName) + "," + BuildPlacement.RotationName(building.Rotation) + "," + body.Placements[i].X + "," + body.Placements[i].Z + "," + (body.Placements[i].Width ?? 1) + "x" + (body.Placements[i].Height ?? 1)).ToArray()));
             return CommandReceipts.Once(context, key, () => Place(buildings, body.Placements, map));
         }
 
@@ -140,68 +164,97 @@ namespace RiMCP.Command
             List<BuildPlacement> placed = new List<BuildPlacement>();
             int applied = 0, satisfied = 0, rejectedCount = 0;
             List<Thing> placedThings = new List<Thing>();
-            List<ThingDef> placedKinds = new List<ThingDef>();
+            List<BuildableDef> placedKinds = new List<BuildableDef>();
             List<string> refusals = new List<string>();
-            List<ThingDef> kinds = buildings.Select(building => building.Def).Distinct().ToList();
+            List<BuildableDef> kinds = buildings.Select(building => building.Def).Distinct().ToList();
             string asked = "Place " + (kinds.Count == 1 ? kinds[0].label : "buildings");
             AgentLog.About(asked);
             for (int i = 0; i < buildings.Length; i++)
             {
                 BuildPlacement building = buildings[i];
-                IntVec3 cell = new IntVec3(placements[i].X.Value, 0, placements[i].Z.Value);
-                string outcome;
-                string reason = null;
-                Thing thing = null;
-                if (!cell.InBounds(map))
+                PlacementBody placement = placements[i];
+                int width = placement.Width ?? 1, height = placement.Height ?? 1;
+                bool area = width > 1 || height > 1;
+                int areaApplied = 0, areaSatisfied = 0, areaRejected = 0;
+                Dictionary<string, List<IntVec3>> areaRefusals = new Dictionary<string, List<IntVec3>>();
+                for (int dx = 0; dx < width; dx++)
                 {
-                    outcome = "rejected";
-                    reason = "Outside the map.";
-                }
-                else if (!cell.Fogged(map) && (thing = building.Existing(cell, map)) != null)
-                {
-                    outcome = "alreadySatisfied";
-                }
-                else if ((reason = building.Unavailable(map) ?? building.CannotPlaceAt(cell)) != null)
-                {
-                    outcome = "rejected";
-                }
-                else if ((thing = building.Place(cell, map)) != null)
-                {
-                    outcome = "applied";
-                    // In god mode the build tool builds at once, and nothing blocks a finished building.
-                    if (BuildPlacement.StateOf(thing) != "built")
+                    for (int dz = 0; dz < height; dz++)
                     {
-                        placed.Add(building);
+                        IntVec3 cell = new IntVec3(placement.X.Value + dx, 0, placement.Z.Value + dz);
+                        string reason;
+                        Thing thing;
+                        string[] warnings = area || building.IsFloor || !cell.InBounds(map) ? null : Layout.Warnings(map, building.Def, cell, building.Rotation);
+                        object temperature = area ? null : TempControl.Preview(map, building.Def, cell, building.Rotation);
+                        object power = area ? null : PowerLink.Preview(map, building.Def, cell);
+                        string outcome = PlaceOne(building, cell, map, out thing, out reason);
+                        if (outcome == "applied")
+                        {
+                            if (thing != null)
+                            {
+                                placedThings.Add(thing);
+                                if (BuildPlacement.StateOf(thing) != "built")
+                                {
+                                    placed.Add(building);
+                                }
+                            }
+                            placedKinds.Add(building.Def);
+                        }
+                        else if (outcome == "rejected" && reason != null && refusals.Count < 3 && !refusals.Contains(reason))
+                        {
+                            refusals.Add(reason);
+                        }
+                        applied += outcome == "applied" ? 1 : 0;
+                        satisfied += outcome == "alreadySatisfied" ? 1 : 0;
+                        rejectedCount += outcome == "rejected" ? 1 : 0;
+                        if (area)
+                        {
+                            areaApplied += outcome == "applied" ? 1 : 0;
+                            areaSatisfied += outcome == "alreadySatisfied" ? 1 : 0;
+                            if (outcome == "rejected")
+                            {
+                                areaRejected++;
+                                List<IntVec3> cells;
+                                if (!areaRefusals.TryGetValue(reason ?? "Cannot be placed here.", out cells))
+                                {
+                                    areaRefusals[reason ?? "Cannot be placed here."] = cells = new List<IntVec3>();
+                                }
+                                cells.Add(cell);
+                            }
+                            continue;
+                        }
+                        results.Add(Dto.Obj(
+                            Dto.Field("def", building.Def.defName),
+                            Dto.Field("stuff", building.Stuff == null ? null : building.Stuff.defName),
+                            Dto.Field("x", cell.x),
+                            Dto.Field("z", cell.z),
+                            Dto.Field("rotation", building.IsFloor ? null : BuildPlacement.RotationName(building.Rotation)),
+                            Dto.Field("outcome", outcome),
+                            Dto.Field("reason", reason),
+                            Dto.Field("id", thing == null ? null : ReadUtil.ThingId(thing)),
+                            Dto.Field("state", thing == null ? (outcome == "rejected" ? null : building.IsFloor && building.FloorLaid(cell, map) ? "built" : null) : BuildPlacement.StateOf(thing)),
+                            Dto.Field("occupies", outcome == "rejected" || building.IsFloor ? null : building.Occupies(cell)),
+                            Dto.Field("warnings", outcome == "applied" ? warnings : null),
+                            Dto.Field("temperatureControl", outcome == "rejected" ? null : temperature),
+                            Dto.Field("power", outcome == "rejected" ? null : power)));
                     }
                 }
-                else
+                if (area)
                 {
-                    outcome = "rejected";
-                    reason = "The game did not place it.";
+                    // An area lists only its refused cells, grouped by reason, as a dragged tool would.
+                    results.Add(Dto.Obj(
+                        Dto.Field("def", building.Def.defName),
+                        Dto.Field("stuff", building.Stuff == null ? null : building.Stuff.defName),
+                        Dto.Field("area", Dto.Obj(Dto.Field("x", placement.X.Value), Dto.Field("z", placement.Z.Value), Dto.Field("width", width), Dto.Field("height", height))),
+                        Dto.Field("outcome", areaApplied > 0 ? (areaRejected > 0 ? "partial" : "applied") : areaRejected > 0 && areaSatisfied == 0 ? "rejected" : areaRejected > 0 ? "partial" : "alreadySatisfied"),
+                        Dto.Field("applied", areaApplied),
+                        Dto.Field("alreadySatisfied", areaSatisfied),
+                        Dto.Field("rejectedCount", areaRejected),
+                        Dto.Field("rejected", areaRefusals.OrderByDescending(pair => pair.Value.Count).Select(pair => (object)Dto.Obj(
+                            Dto.Field("reason", pair.Key),
+                            Dto.Field("count", pair.Value.Count),
+                            Dto.Field("positions", pair.Value.Take(MaxListedPerReason).Select(Position).ToArray()))).ToArray())));
                 }
-                if (outcome == "applied")
-                {
-                    placedThings.Add(thing);
-                    placedKinds.Add(building.Def);
-                }
-                else if (outcome == "rejected" && reason != null && refusals.Count < 3 && !refusals.Contains(reason))
-                {
-                    refusals.Add(reason);
-                }
-                applied += outcome == "applied" ? 1 : 0;
-                satisfied += outcome == "alreadySatisfied" ? 1 : 0;
-                rejectedCount += outcome == "rejected" ? 1 : 0;
-                results.Add(Dto.Obj(
-                    Dto.Field("def", building.Def.defName),
-                    Dto.Field("stuff", building.Stuff == null ? null : building.Stuff.defName),
-                    Dto.Field("x", cell.x),
-                    Dto.Field("z", cell.z),
-                    Dto.Field("rotation", BuildPlacement.RotationName(building.Rotation)),
-                    Dto.Field("outcome", outcome),
-                    Dto.Field("reason", reason),
-                    Dto.Field("id", thing == null ? null : ReadUtil.ThingId(thing)),
-                    Dto.Field("state", thing == null ? null : BuildPlacement.StateOf(thing)),
-                    Dto.Field("occupies", outcome == "rejected" ? null : building.Occupies(cell))));
             }
 
             bool built = placedThings.Count > 0 && placedThings.All(thing => BuildPlacement.StateOf(thing) == "built");
@@ -218,8 +271,36 @@ namespace RiMCP.Command
             return new CommandResult(applied > 0, data);
         }
 
+        // One cell of a placement: already there (a blueprint, frame or building, or a floor laid),
+        // refused with the build tool's reason, or placed.
+        private static string PlaceOne(BuildPlacement building, IntVec3 cell, Map map, out Thing thing, out string reason)
+        {
+            thing = null;
+            reason = null;
+            if (!cell.InBounds(map))
+            {
+                reason = "Outside the map.";
+                return "rejected";
+            }
+            if (!cell.Fogged(map) && ((thing = building.Existing(cell, map)) != null || building.FloorLaid(cell, map)))
+            {
+                return "alreadySatisfied";
+            }
+            if ((reason = building.Unavailable(map) ?? building.CannotPlaceAt(cell)) != null)
+            {
+                return "rejected";
+            }
+            thing = building.Place(cell, map);
+            if (thing != null || building.FloorLaid(cell, map))
+            {
+                return "applied";
+            }
+            reason = "The game did not place it.";
+            return "rejected";
+        }
+
         // "3 beds, 1 door"
-        private static string Kinds(List<ThingDef> defs)
+        private static string Kinds(List<BuildableDef> defs)
         {
             return string.Join(", ", defs.GroupBy(def => def).OrderByDescending(group => group.Count())
                 .Select(group => AgentLog.Count(group.Count(), group.Key.label, Find.ActiveLanguageWorker.Pluralize(group.Key.label, group.Count()))).ToArray());
@@ -270,6 +351,12 @@ namespace RiMCP.Command
 
             [DataMember(Name = "rotation")]
             public string Rotation { get; set; }
+
+            [DataMember(Name = "width")]
+            public int? Width { get; set; }
+
+            [DataMember(Name = "height")]
+            public int? Height { get; set; }
         }
     }
 }

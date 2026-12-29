@@ -16,12 +16,12 @@ namespace RiMCP.Command
     {
         private static readonly string[] RotationNames = { "north", "east", "south", "west" };
 
-        public readonly ThingDef Def;
+        public readonly BuildableDef Def;
         public readonly ThingDef Stuff;
         public readonly Rot4 Rotation;
         private readonly Tool tool;
 
-        private BuildPlacement(ThingDef def, ThingDef stuff, Rot4 rotation)
+        private BuildPlacement(BuildableDef def, ThingDef stuff, Rot4 rotation)
         {
             Def = def;
             Rotation = rotation;
@@ -38,11 +38,13 @@ namespace RiMCP.Command
             {
                 throw new CommandException(400, "Missing required field '" + field + "def'.");
             }
-            ThingDef def = DefDatabase<ThingDef>.GetNamedSilentFail(defName.Trim());
+            // A building, or a floor (a TerrainDef the Architect's Floors tab offers).
+            BuildableDef def = (BuildableDef)DefDatabase<ThingDef>.GetNamedSilentFail(defName.Trim()) ?? DefDatabase<TerrainDef>.GetNamedSilentFail(defName.Trim());
             if (def == null || !def.BuildableByPlayer)
             {
-                throw new CommandException(400, "'" + defName + "' in " + field + "def is not a building the player can build. Use a defName from search_defs.");
+                throw new CommandException(400, "'" + defName + "' in " + field + "def is not a building or floor the player can build. Use a defName from search_defs.");
             }
+            ThingDef thingDef = def as ThingDef;
 
             ThingDef stuff = null;
             if (!string.IsNullOrWhiteSpace(stuffName))
@@ -59,7 +61,7 @@ namespace RiMCP.Command
                 }
             }
 
-            Rot4 rot = def.defaultPlacingRot;
+            Rot4 rot = thingDef == null ? Rot4.North : thingDef.defaultPlacingRot;
             if (!string.IsNullOrWhiteSpace(rotation))
             {
                 Rot4? parsed = ParseRotation(rotation);
@@ -67,7 +69,7 @@ namespace RiMCP.Command
                 {
                     throw new CommandException(400, "Field '" + field + "rotation' must be north, east, south, or west.");
                 }
-                if (!def.rotatable && parsed.Value != def.defaultPlacingRot)
+                if (thingDef == null ? parsed.Value != Rot4.North : !thingDef.rotatable && parsed.Value != thingDef.defaultPlacingRot)
                 {
                     throw new CommandException(400, def.LabelCap + " cannot be rotated; leave out " + field + "rotation.");
                 }
@@ -128,13 +130,24 @@ namespace RiMCP.Command
             return string.IsNullOrWhiteSpace(report.Reason) ? "Cannot be placed here." : report.Reason.StripTags();
         }
 
+        public bool IsFloor
+        {
+            get { return Def is TerrainDef; }
+        }
+
+        // The floor already laid at the position, which is no thing.
+        public bool FloorLaid(IntVec3 cell, Map map)
+        {
+            return IsFloor && (map.terrainGrid.TopTerrainAt(cell) == Def || map.terrainGrid.FoundationAt(cell) == Def);
+        }
+
         // A blueprint, frame or building of this def, material and rotation already at the position.
         public Thing Existing(IntVec3 cell, Map map)
         {
             foreach (Thing thing in cell.GetThingList(map))
             {
                 bool sameDef = thing.def == Def || ((thing is Blueprint || thing is Frame) && thing.def.entityDefToBuild == Def);
-                if (sameDef && thing.Position == cell && thing.Rotation == Rotation && MaterialOf(thing) == Stuff)
+                if (sameDef && thing.Position == cell && (IsFloor || thing.Rotation == Rotation) && MaterialOf(thing) == Stuff)
                 {
                     return thing;
                 }
@@ -172,7 +185,8 @@ namespace RiMCP.Command
                 Dto.Field("stuff", ReadUtil.Def(Stuff)),
                 Dto.Field("rotation", RotationName(Rotation)),
                 Dto.Field("footprintOffset", Rect(footprint)),
-                Dto.Field("interactionCellOffset", Def.hasInteractionCell ? Offset(ThingUtility.InteractionCell(Def.interactionCellOffset, IntVec3.Zero, Rotation)) : null),
+                Dto.Field("floor", IsFloor ? (object)true : null),
+                Dto.Field("interactionCellOffset", Def is ThingDef && ((ThingDef)Def).hasInteractionCell ? Offset(ThingUtility.InteractionCell(((ThingDef)Def).interactionCellOffset, IntVec3.Zero, Rotation)) : null),
                 Dto.Field("cost", Cost().Select(entry => (object)Dto.Obj(Dto.Field("defName", entry.thingDef.defName), Dto.Field("count", entry.count))).ToArray()),
                 Dto.Field("workToBuild", Math.Round(Def.GetStatValueAbstract(StatDefOf.WorkToBuild, Stuff))));
         }
@@ -184,7 +198,7 @@ namespace RiMCP.Command
         {
             List<object> blockers = new List<object>();
             List<BuildPlacement> list = placed.ToList();
-            foreach (ThingDef def in list.Select(placement => placement.Def).Distinct())
+            foreach (BuildableDef def in list.Select(placement => placement.Def).Distinct())
             {
                 AddWorkerBlocker(blockers, map, def, SkillDefOf.Construction, def.constructionSkillPrerequisite);
                 AddWorkerBlocker(blockers, map, def, SkillDefOf.Artistic, def.artisticSkillPrerequisite);
@@ -227,7 +241,7 @@ namespace RiMCP.Command
             return blockers;
         }
 
-        private static void AddWorkerBlocker(List<object> blockers, Map map, ThingDef def, SkillDef skill, int minSkill)
+        private static void AddWorkerBlocker(List<object> blockers, Map map, BuildableDef def, SkillDef skill, int minSkill)
         {
             if ((minSkill > 0 || skill == SkillDefOf.Construction) && !Blockers.AnyWorker(map, WorkTypeDefOf.Construction, skill, minSkill))
             {
@@ -262,7 +276,7 @@ namespace RiMCP.Command
         // The game's build tool at a chosen rotation, which otherwise only the player's rotate keys set.
         private sealed class Tool : Designator_Build
         {
-            public Tool(ThingDef def, ThingDef stuff, Rot4 rotation) : base(def)
+            public Tool(BuildableDef def, ThingDef stuff, Rot4 rotation) : base(def)
             {
                 placingRot = rotation;
                 if (stuff != null)

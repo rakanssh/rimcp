@@ -12,7 +12,7 @@ namespace RiMCP.Command
     // Stockpiles, growing zones, storage and crop settings, and areas.
     internal static class ZoneCommandService
     {
-        private static readonly string[] ZoneKinds = { "stockpile", "growing" };
+        private static readonly string[] ZoneKinds = { "stockpile", "growing", "fishing" };
 
         public static BridgeResponse SetZone(BridgeRequest request, RouteMatch route)
         {
@@ -25,7 +25,16 @@ namespace RiMCP.Command
             string kind = string.IsNullOrWhiteSpace(body.Kind) ? null : ZoneKinds.FirstOrDefault(candidate => string.Equals(candidate, body.Kind.Trim(), StringComparison.OrdinalIgnoreCase));
             if (!string.IsNullOrWhiteSpace(body.Kind) && kind == null)
             {
-                throw new CommandException(400, "Field 'kind' must be stockpile or growing.");
+                throw new CommandException(400, "Field 'kind' must be stockpile, growing, or fishing.");
+            }
+            if (kind == "fishing" && !ModsConfig.OdysseyActive)
+            {
+                throw new CommandException(409, "Fishing zones need the Odyssey DLC.");
+            }
+            FishingBody fishing = body.Fishing;
+            if (fishing != null)
+            {
+                ValidateFishing(fishing);
             }
             // Every rectangle is checked before anything changes, so a malformed request changes nothing.
             int addOutside, removeOutside;
@@ -35,9 +44,9 @@ namespace RiMCP.Command
             // Through a receipt, so a retried delete gets its first result back, not "Zone not found".
             if (body.Delete == true && !string.IsNullOrWhiteSpace(body.ZoneId))
             {
-                if (body.Add != null || body.Remove != null)
+                if (body.Add != null || body.Remove != null || fishing != null)
                 {
-                    throw new CommandException(400, "Delete cannot be combined with add or remove.");
+                    throw new CommandException(400, "Delete cannot be combined with add, remove or fishing.");
                 }
                 return CommandReceipts.Once(context, RequestKey.For("set_zone", requestId, map, "delete", body.ZoneId), () => DeleteZone(map, body.ZoneId, kind));
             }
@@ -53,7 +62,7 @@ namespace RiMCP.Command
                 }
                 if (KindOf(zone) == null)
                 {
-                    throw new CommandException(409, "Only stockpile and growing zones can be edited.");
+                    throw new CommandException(409, "Only stockpile, growing and fishing zones can be edited.");
                 }
                 if (kind != null && kind != KindOf(zone))
                 {
@@ -70,13 +79,13 @@ namespace RiMCP.Command
                 }
                 if (kind == null || body.Add == null || body.Add.Length == 0)
                 {
-                    throw new CommandException(400, "To create a zone, give kind (stockpile or growing) and add rectangles; to change one, give zoneId.");
+                    throw new CommandException(400, "To create a zone, give kind (stockpile, growing or fishing) and add rectangles; to change one, give zoneId.");
                 }
                 if (body.Remove != null)
                 {
                     throw new CommandException(400, "A new zone has no cells to remove.");
                 }
-                key = RequestKey.For("set_zone", requestId, map, kind, body.Label, body.Add);
+                key = RequestKey.For("set_zone", requestId, map, kind, body.Label, body.Add, FishingKey(fishing));
                 AgentLog.About("Create a " + kind + " zone", AgentLog.Cells(map, addCells));
             }
 
@@ -89,7 +98,11 @@ namespace RiMCP.Command
                     throw new CommandException(409, "Another zone is already called '" + label + "'.");
                 }
 
-                Designator_ZoneAdd designator = kind == "stockpile" ? (Designator_ZoneAdd)new Designator_ZoneAddStockpile_Resources() : new Designator_ZoneAdd_Growing();
+                if (fishing != null && kind != "fishing")
+                {
+                    throw new CommandException(400, "fishing settings are for fishing zones.");
+                }
+                Designator_ZoneAdd designator = kind == "stockpile" ? (Designator_ZoneAdd)new Designator_ZoneAddStockpile_Resources() : kind == "fishing" ? (Designator_ZoneAdd)new Designator_ZoneAdd_Fishing() : new Designator_ZoneAdd_Growing();
                 float farmable = kind == "growing" ? GrowingSummary.ZoneMinFertility() : 0f;
                 CellOutcomes added = new CellOutcomes { Outside = addOutside };
                 List<IntVec3> accepted = new List<IntVec3>();
@@ -118,7 +131,7 @@ namespace RiMCP.Command
                 bool created = false;
                 if (zone == null && accepted.Count > 0)
                 {
-                    zone = kind == "stockpile" ? (Zone)new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, map.zoneManager) : new Zone_Growing(map.zoneManager);
+                    zone = kind == "stockpile" ? (Zone)new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, map.zoneManager) : kind == "fishing" ? (Zone)new Zone_Fishing(map.zoneManager) : new Zone_Growing(map.zoneManager);
                     map.zoneManager.RegisterZone(zone);
                     zone.AddCell(accepted[0]);
                     accepted.RemoveAt(0);
@@ -158,6 +171,11 @@ namespace RiMCP.Command
                     zone.label = label;
                     labelChanged = true;
                 }
+                List<string> fishingChanged = zone is Zone_Fishing && zone.Cells.Count > 0 && fishing != null ? ApplyFishing((Zone_Fishing)zone, fishing) : new List<string>();
+                if (fishingChanged.Count > 0)
+                {
+                    AgentLog.Done("Set fishing in '" + zone.label + "': " + string.Join(", ", fishingChanged.ToArray()), AgentLog.Cells(map, zone.Cells));
+                }
                 Zone_Stockpile stockpile = zone as Zone_Stockpile;
                 if (stockpile != null && added.Applied > 0 && stockpile.slotGroup != null)
                 {
@@ -172,7 +190,11 @@ namespace RiMCP.Command
                     Dto.Field("added", body.Add == null ? null : added.ToDto()),
                     Dto.Field("removed", body.Remove == null ? null : removed.ToDto()),
                     Dto.Field("droppedDisconnected", dropped > 0 ? (object)dropped : null));
-                return new CommandResult(created || added.Applied > 0 || removed.Applied > 0 || labelChanged, data);
+                if (zone is Zone_Fishing && zone.Cells.Count > 0)
+                {
+                    data["fishing"] = ZoneReadService.Fishing((Zone_Fishing)zone);
+                }
+                return new CommandResult(created || added.Applied > 0 || removed.Applied > 0 || labelChanged || fishingChanged.Count > 0, data);
             });
         }
 
@@ -540,14 +562,19 @@ namespace RiMCP.Command
                     area.RenamableLabel = label;
                 }
 
-                CellOutcomes added = SetCells(area, addCells, addOutside, true);
-                CellOutcomes removed = SetCells(area, removeCells, removeOutside, false);
+                int moved = 0;
+                Area other = null;
+                CellOutcomes added = IsGameArea(area) ? SetGameAreaCells(map, area, addCells, addOutside, true, out other, out moved) : SetCells(area, addCells, addOutside, true);
+                Area unused;
+                int none;
+                CellOutcomes removed = IsGameArea(area) ? SetGameAreaCells(map, area, removeCells, removeOutside, false, out unused, out none) : SetCells(area, removeCells, removeOutside, false);
                 ReportCells(AreaName(area), "allowed area", created, added, removed, 0, labelChanged && !created, AgentLog.Cells(map, area.ActiveCells));
                 Dictionary<string, object> data = Dto.Obj(
                     Dto.Field("area", SerializeArea(map, area)),
                     Dto.Field("created", created),
                     Dto.Field("added", body.Add == null ? null : added.ToDto()),
-                    Dto.Field("removed", body.Remove == null ? null : removed.ToDto()));
+                    Dto.Field("removed", body.Remove == null ? null : removed.ToDto()),
+                    Dto.Field("takenFrom", moved > 0 ? Dto.Obj(Dto.Field("area", SerializeArea(map, other)), Dto.Field("cells", moved)) : null));
                 return new CommandResult(created || labelChanged || added.Applied > 0 || removed.Applied > 0, data);
             });
         }
@@ -561,9 +588,9 @@ namespace RiMCP.Command
             {
                 throw new CommandException(404, "Area not found. Use \"home\" or an area id from list_zones.");
             }
-            if (!(area is Area_Home) && !(area is Area_Allowed))
+            if (!(area is Area_Home) && !(area is Area_Allowed) && !IsGameArea(area))
             {
-                throw new CommandException(409, area.Label + " cannot be edited here: set_area edits only the Home area and allowed areas.");
+                throw new CommandException(409, area.Label + " cannot be edited here: set_area edits the Home area, allowed areas, and the Build roof, No roof and Snow clear areas.");
             }
             return area;
         }
@@ -610,7 +637,7 @@ namespace RiMCP.Command
 
         private static string AreaName(Area area)
         {
-            return area is Area_Home ? "the Home area" : "'" + area.Label + "'";
+            return area is Area_Home ? "the Home area" : IsGameArea(area) ? "the " + area.Label + " area" : "'" + area.Label + "'";
         }
 
         // name is how the zone or area is called, such as 'Stockpile 1' or the Home area; null when
@@ -672,6 +699,68 @@ namespace RiMCP.Command
             AgentLog.Counted("Changed the storage: " + string.Join(", ", parts.ToArray()), "Change the storage", parts.Count, results.Count(entry => (string)entry["outcome"] == "alreadySatisfied"), rejected, reasons);
         }
 
+        // The Build roof, No roof and Snow clear areas, which the game paints with its own designators
+        // and rules rather than as plain areas.
+        private static bool IsGameArea(Area area)
+        {
+            return area is Area_BuildRoof || area is Area_NoRoof || area is Area_SnowOrSandClear;
+        }
+
+        // Paints one of the game's areas cell by cell as its designator does. Designator_AreaBuildRoof
+        // and Designator_AreaNoRoof refuse fogged cells, No roof refuses thick (overhead mountain)
+        // roof, and each takes its cells out of the other, as the two never overlap; removing a cell
+        // from either is Designator_AreaIgnoreRoof, which also refuses fogged cells. Snow clear
+        // (Designator_AreaSnowClear, either way) only needs the cell on the map. other and moved say
+        // how many cells an added roof area took from the other one.
+        internal static CellOutcomes SetGameAreaCells(Map map, Area area, List<IntVec3> cells, int outside, bool value, out Area other, out int moved)
+        {
+            CellOutcomes outcomes = new CellOutcomes { Outside = outside };
+            bool roof = !(area is Area_SnowOrSandClear);
+            other = area is Area_BuildRoof ? (Area)map.areaManager.NoRoof : area is Area_NoRoof ? map.areaManager.BuildRoof : null;
+            moved = 0;
+            foreach (IntVec3 cell in cells)
+            {
+                if (area[cell] == value)
+                {
+                    outcomes.AlreadySatisfied++;
+                    continue;
+                }
+                string reason = GameAreaRefusal(roof && cell.Fogged(map), value && area is Area_NoRoof && IsThickRoof(map, cell));
+                if (reason != null)
+                {
+                    outcomes.Reject(cell, reason);
+                    continue;
+                }
+                area[cell] = value;
+                if (value && other != null && other[cell])
+                {
+                    other[cell] = false;
+                    moved++;
+                }
+                outcomes.Applied++;
+            }
+            return outcomes;
+        }
+
+        internal static string GameAreaRefusal(bool fogged, bool thickRoof)
+        {
+            if (fogged)
+            {
+                return "The cell is unexplored.";
+            }
+            if (thickRoof)
+            {
+                return "MessageNothingCanRemoveThickRoofs".Translate().ToString().StripTags();
+            }
+            return null;
+        }
+
+        private static bool IsThickRoof(Map map, IntVec3 cell)
+        {
+            RoofDef roof = map.roofGrid.RoofAt(cell);
+            return roof != null && roof.isThickRoof;
+        }
+
         private static CellOutcomes SetCells(Area area, List<IntVec3> cells, int outside, bool value)
         {
             CellOutcomes outcomes = new CellOutcomes { Outside = outside };
@@ -717,7 +806,97 @@ namespace RiMCP.Command
 
         private static string KindOf(Zone zone)
         {
-            return zone is Zone_Stockpile ? "stockpile" : zone is Zone_Growing ? "growing" : null;
+            return zone is Zone_Stockpile ? "stockpile" : zone is Zone_Growing ? "growing" : zone is Zone_Fishing ? "fishing" : null;
+        }
+
+        private static readonly System.Reflection.FieldInfo FishingAllowed = typeof(Zone_Fishing).GetField("allowed", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+
+        private static string FishingKey(FishingBody fishing)
+        {
+            return fishing == null ? null : string.Join("|", new object[] { fishing.Allowed, fishing.Mode, fishing.Count, fishing.PauseWhenSatisfied, fishing.UnpauseAt, fishing.TargetPopulation }.Select(each => each == null ? "" : each.ToString()).ToArray());
+        }
+
+        internal static void ValidateFishing(FishingBody fishing)
+        {
+            if (fishing.Mode != null && !Enum.GetNames(typeof(FishRepeatMode)).Any(mode => string.Equals(mode, fishing.Mode.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new CommandException(400, "fishing.mode is one of: " + string.Join(", ", Enum.GetNames(typeof(FishRepeatMode))) + ".");
+            }
+            if (fishing.Count.HasValue && fishing.Count.Value < 0 || fishing.UnpauseAt.HasValue && fishing.UnpauseAt.Value < 0)
+            {
+                throw new CommandException(400, "fishing counts cannot be negative.");
+            }
+            if (fishing.TargetPopulation.HasValue && (fishing.TargetPopulation.Value < 0f || fishing.TargetPopulation.Value > 1f))
+            {
+                throw new CommandException(400, "fishing.targetPopulation is from 0 to 1.");
+            }
+        }
+
+        // As the zone's Fishing tab (ITab_Fishing) and its allow button: the repeat mode and count
+        // (the repeat count, or the fish to keep with TargetCount), pausing, and the fish population
+        // to leave in the water.
+        private static List<string> ApplyFishing(Zone_Fishing zone, FishingBody fishing)
+        {
+            List<string> changed = new List<string>();
+            if (fishing.Allowed.HasValue && zone.Allowed != fishing.Allowed.Value)
+            {
+                if (FishingAllowed == null)
+                {
+                    throw new CommandException(500, "This RimWorld version's fishing zone is not the one RimMCP knows; allow fishing in game.");
+                }
+                FishingAllowed.SetValue(zone, fishing.Allowed.Value);
+                changed.Add(fishing.Allowed.Value ? "allowed" : "not allowed");
+            }
+            if (fishing.Mode != null)
+            {
+                FishRepeatMode mode = (FishRepeatMode)Enum.Parse(typeof(FishRepeatMode), fishing.Mode.Trim(), true);
+                if (zone.repeatMode != mode)
+                {
+                    zone.repeatMode = mode;
+                    changed.Add("mode " + mode);
+                }
+            }
+            if (fishing.Count.HasValue)
+            {
+                if (zone.repeatMode == FishRepeatMode.TargetCount)
+                {
+                    if (zone.targetCount != fishing.Count.Value)
+                    {
+                        zone.targetCount = fishing.Count.Value;
+                        changed.Add("keep " + fishing.Count.Value);
+                    }
+                }
+                else if (zone.repeatCount != fishing.Count.Value)
+                {
+                    zone.repeatCount = fishing.Count.Value;
+                    changed.Add("repeat " + fishing.Count.Value);
+                }
+            }
+            if (fishing.PauseWhenSatisfied.HasValue && zone.pauseWhenSatisfied != fishing.PauseWhenSatisfied.Value)
+            {
+                zone.pauseWhenSatisfied = fishing.PauseWhenSatisfied.Value;
+                changed.Add("pause when satisfied " + (fishing.PauseWhenSatisfied.Value ? "on" : "off"));
+            }
+            if (fishing.UnpauseAt.HasValue && zone.unpauseAtCount != fishing.UnpauseAt.Value)
+            {
+                zone.unpauseAtCount = fishing.UnpauseAt.Value;
+                changed.Add("unpause at " + fishing.UnpauseAt.Value);
+            }
+            // The tab keeps the unpause count below the target.
+            if (zone.unpauseAtCount >= zone.targetCount)
+            {
+                zone.unpauseAtCount = Math.Max(0, zone.targetCount - 1);
+            }
+            if (fishing.TargetPopulation.HasValue && Math.Abs(zone.targetPopulationPct - fishing.TargetPopulation.Value) > 0.0001f)
+            {
+                zone.targetPopulationPct = fishing.TargetPopulation.Value;
+                changed.Add("leave population " + fishing.TargetPopulation.Value.ToStringPercent());
+            }
+            if (changed.Count > 0)
+            {
+                zone.RecheckPausedDueToResourceCount();
+            }
+            return changed;
         }
 
         // The zone designators refuse without a reason; the commonest cause for crops is fertility.
@@ -774,8 +953,22 @@ namespace RiMCP.Command
             [DataMember(Name = "label")]
             public string Label { get; set; }
 
+            [DataMember(Name = "fishing")]
+            public FishingBody Fishing { get; set; }
+
             [DataMember(Name = "requestId")]
             public string RequestId { get; set; }
+        }
+
+        [DataContract]
+        internal sealed class FishingBody
+        {
+            [DataMember(Name = "allowed")] public bool? Allowed { get; set; }
+            [DataMember(Name = "mode")] public string Mode { get; set; }
+            [DataMember(Name = "count")] public int? Count { get; set; }
+            [DataMember(Name = "pauseWhenSatisfied")] public bool? PauseWhenSatisfied { get; set; }
+            [DataMember(Name = "unpauseAt")] public int? UnpauseAt { get; set; }
+            [DataMember(Name = "targetPopulation")] public float? TargetPopulation { get; set; }
         }
 
         [DataContract]

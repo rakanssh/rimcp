@@ -35,6 +35,7 @@ namespace RiMCP.Read
             List<string> some = new List<string>();
             List<string> none = new List<string>();
             List<ThingDef> holdable = new List<ThingDef>();
+            List<object> fewRefused = new List<object>();
             foreach (ThingCategoryDef category in root.childCategories)
             {
                 List<ThingDef> defs = category.DescendantThingDefs
@@ -59,11 +60,22 @@ namespace RiMCP.Read
                     }
                 }
                 (accepted == defs.Count ? all : refused == defs.Count ? none : some).Add(category.defName);
+                // A category the filter takes but for a few things, often content added since the
+                // filter was set (an expansion enabled on an old save): named, so it can be allowed.
+                List<ThingDef> unticked = defs.Where(def => !filter.Allows(def)).ToList();
+                if (unticked.Count > 0 && unticked.Count * 10 <= defs.Count && unticked.Count <= 20)
+                {
+                    fewRefused.Add(Dto.Obj(
+                        Dto.Field("category", category.defName),
+                        Dto.Field("refused", unticked.Select(def => (object)def.defName).ToArray()),
+                        Dto.Field("of", defs.Count)));
+                }
             }
             return Dto.Obj(
                 Dto.Field("all", all.Count == 0 ? null : all.ToArray()),
                 Dto.Field("some", some.Count == 0 ? null : some.ToArray()),
                 Dto.Field("none", none.Count == 0 ? null : none.ToArray()),
+                Dto.Field("mostlyAccepted", fewRefused.Count == 0 ? null : fewRefused.ToArray()),
                 Dto.Field("specialFiltersOff", Applying(ownOff, holdable)),
                 Dto.Field("fixedSpecialFiltersOff", Applying(fixedOff, holdable)),
                 Dto.Field("hitPoints", HitPoints(filter, limit)),

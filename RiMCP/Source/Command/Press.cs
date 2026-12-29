@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using RiMCP.Bridge;
 using Verse;
 
@@ -26,6 +27,7 @@ namespace RiMCP.Command
         {
             Check(origin);
             List<Window> before = FollowUps.Snapshot();
+            List<Message> shown = GameMessages.LiveNow();
             try
             {
                 // Targeting callbacks may read the selection, so it stays the agent's until targeting ends.
@@ -47,7 +49,7 @@ namespace RiMCP.Command
                     if (targeting != null)
                     {
                         data["targeting"] = targeting;
-                        if (!origin.IsMod)
+                        if (!origin.IsMod && !origin.Targets)
                         {
                             data["unforeseen"] = true;
                             Log.Warning("RimMCP: '" + subject + "' (" + origin.Type + ") started targeting, which its classification did not foresee.");
@@ -61,6 +63,13 @@ namespace RiMCP.Command
                 {
                     settle();
                 }
+            }
+            // What the game said on screen while pressing, such as "Cannot arrest: no reachable
+            // unreserved bed", which it may not keep in the History tab.
+            object[] said = GameMessages.LiveNow().Where(message => !shown.Contains(message)).Select(message => (object)RiMCP.Read.EventReadService.LiveMessage(message)).ToArray();
+            if (said.Length > 0)
+            {
+                data["gameMessages"] = said;
             }
             FollowUps.Report(data, tool, subject, FollowUps.OpenedSince(before), continuing, selected, origin);
         }

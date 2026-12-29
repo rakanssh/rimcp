@@ -195,8 +195,10 @@ namespace RiMCP.Read
         private int seenTick;
         private int? seenVersion;
 
-        public void Look(Archive archive, int tick)
+        // The entries that came since the last look, oldest first; none at the first look.
+        public List<IArchivable> Look(Archive archive, int tick)
         {
+            List<IArchivable> arrived = new List<IArchivable>();
             Dictionary<IArchivable, Sighting> now = new Dictionary<IArchivable, Sighting>();
             foreach (IArchivable archivable in archive.ArchivablesListForReading)
             {
@@ -217,10 +219,12 @@ namespace RiMCP.Read
                 {
                     Loss.Unseen = Loss.Look;
                 }
+                arrived.AddRange(now.Keys.Where(each => !seen.ContainsKey(each)).OrderBy(each => each.CreatedTicksGame));
             }
             seen = now;
             seenTick = tick;
             seenVersion = version;
+            return arrived;
         }
 
         // The game culls the oldest entries that can go, after sorting by tick in an order that can
@@ -275,7 +279,11 @@ namespace RiMCP.Read
             }
             if (archive != null)
             {
-                watcher.Look(archive, Find.TickManager.TicksGame);
+                List<IArchivable> arrived = watcher.Look(archive, Find.TickManager.TicksGame);
+                if (arrived.Count > 0)
+                {
+                    RiMCP.Watch.NotificationFeed.Arrived(arrived);
+                }
             }
         }
     }

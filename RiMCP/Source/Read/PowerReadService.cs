@@ -17,7 +17,7 @@ namespace RiMCP.Read
             Page<PowerNet> page = new Page<PowerNet>(source, context.Request);
             return ReadEnvelope.Ok(context, Dto.Obj(
                 Dto.Field("summary", SummarizePower(context.Map)),
-                Dto.Field("grids", page.Items.Select(SerializePowerNet).ToArray()),
+                Dto.Field("grids", page.Items.Select(net => SerializePowerNet(net, context.Request.Wants("conduits"))).ToArray()),
                 Dto.Field("components", context.Request.Detail == ReadDetail.Summary ? null : SerializePowerComponents(context.Map))),
                 page.Truncated,
                 page.NextCursor);
@@ -55,13 +55,14 @@ namespace RiMCP.Read
                 Dto.Field("poweredOff", poweredOff));
         }
 
-        private static object SerializePowerNet(PowerNet net)
+        private static object SerializePowerNet(PowerNet net, bool conduits)
         {
             return Dto.Obj(
                 Dto.Field("storedEnergy", net.CurrentStoredEnergy()),
                 Dto.Field("netPowerW", NetPowerWatts(net)),
                 Dto.Field("powerComps", net.powerComps.Count),
-                Dto.Field("batteryComps", net.batteryComps.Count));
+                Dto.Field("batteryComps", net.batteryComps.Count),
+                Dto.Field("transmitterCells", conduits ? PowerLink.Runs(net) : null));
         }
 
         private static object SerializePowerComponents(Map map)

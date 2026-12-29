@@ -30,6 +30,19 @@ namespace RiMCP.Settings
         public int AgentMessages = 1;
         // The agent cursor and the flash where agents act.
         public bool ShowWhereAgentsAct = true;
+        // Every letter, on-screen message and alert the player gets, as lines in the watch log. Each
+        // kind can be turned off, and lines below the minimum severity left out.
+        public bool NotifyLetters = true;
+        public bool NotifyMessages = true;
+        public bool NotifyAlerts = true;
+        public string NotifyMinSeverity = "low";
+        // Alerts: written as appeared only after showing this many game minutes without a break
+        // (critical ones at once unless the bypass is off); one back within the gap is flapping.
+        // Raw writes every add and removal as the readout makes it.
+        public int NotifyAlertHoldMinutes = 10;
+        public int NotifyAlertGapMinutes = 60;
+        public bool NotifyCriticalBypassesHold = true;
+        public bool NotifyAlertsRaw;
         // Only read, to migrate settings saved before access presets.
         private bool legacyAllowChanges = true;
 
@@ -51,6 +64,14 @@ namespace RiMCP.Settings
             Scribe_Values.Look(ref AllowModActions, "allowModActions", true);
             Scribe_Values.Look(ref AgentMessages, "agentMessages", 1);
             Scribe_Values.Look(ref ShowWhereAgentsAct, "showWhereAgentsAct", true);
+            Scribe_Values.Look(ref NotifyLetters, "notifyLetters", true);
+            Scribe_Values.Look(ref NotifyMessages, "notifyMessages", true);
+            Scribe_Values.Look(ref NotifyAlerts, "notifyAlerts", true);
+            Scribe_Values.Look(ref NotifyMinSeverity, "notifyMinSeverity", "low");
+            Scribe_Values.Look(ref NotifyAlertHoldMinutes, "notifyAlertHoldMinutes", 10);
+            Scribe_Values.Look(ref NotifyAlertGapMinutes, "notifyAlertGapMinutes", 60);
+            Scribe_Values.Look(ref NotifyCriticalBypassesHold, "notifyCriticalBypassesHold", true);
+            Scribe_Values.Look(ref NotifyAlertsRaw, "notifyAlertsRaw", false);
         }
 
         internal string[] EnabledGroups

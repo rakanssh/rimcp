@@ -102,13 +102,24 @@ namespace RiMCP.Command
             }
         };
 
+        // Orders handled outside the table: clean takes a room, not one target (CleanOrder).
+        internal static readonly string[] OtherKinds = { "clean" };
+
         public static BridgeResponse OrderPawn(BridgeRequest request, RouteMatch route)
         {
             OrderPawnBody body = CommandUtil.ReadBody<OrderPawnBody>(request);
+            if (string.Equals(body.Order == null ? null : body.Order.Trim(), "clean", StringComparison.OrdinalIgnoreCase))
+            {
+                string cleanRequestId = CommandUtil.ValidateRequestId(body.RequestId);
+                CommandContext cleanContext = CommandUtil.ContextFor(body.MapId);
+                CommandUtil.RequireCurrentMap(cleanContext);
+                RequestKey cleanKey = RequestKey.For("order_pawn", cleanRequestId, cleanContext.Map, route["pawnId"], "clean", body.TargetId, body.X, body.Z, body.Queue == true);
+                return CommandReceipts.Once(cleanContext, cleanKey, () => Clean(cleanContext, body, route["pawnId"]));
+            }
             PawnOrder order = Orders.FirstOrDefault(candidate => string.Equals(candidate.Name, body.Order == null ? null : body.Order.Trim(), StringComparison.OrdinalIgnoreCase));
             if (order == null)
             {
-                throw new CommandException(400, "Field 'order' must be one of: " + string.Join(", ", Orders.Select(candidate => candidate.Name).ToArray()) + ".");
+                throw new CommandException(400, "Field 'order' must be one of: " + string.Join(", ", Orders.Select(candidate => candidate.Name).ToArray()) + ", clean.");
             }
             bool queue = body.Queue == true;
             if (queue && order.QueuedJob == null)
@@ -122,6 +133,35 @@ namespace RiMCP.Command
             Map map = context.Map;
             RequestKey key = RequestKey.For("order_pawn", requestId, map, route["pawnId"], order.Name, body.TargetId, body.X, body.Z, queue);
             return CommandReceipts.Once(context, key, () => Give(context, order, body, route["pawnId"], queue));
+        }
+
+        private static CommandResult Clean(CommandContext context, OrderPawnBody body, string pawnId)
+        {
+            Pawn pawn = CommandUtil.ResolvePlayerControlledPawn(context, pawnId);
+            string ordered = AgentLog.Name(pawn) + " to clean" + (body.Queue == true ? " (queued)" : "");
+            AgentLog.About("Order " + ordered, pawn);
+            Dictionary<string, object> found = CleanOrder.Give(context.Map, pawn, body.TargetId, body.X, body.Z, body.Queue == true, out bool issued, out string reason);
+            if (issued)
+            {
+                AgentLog.Done("Ordered " + ordered + " " + found["where"], pawn);
+            }
+            else
+            {
+                AgentLog.Refused("Order " + ordered, reason, pawn);
+            }
+            Dictionary<string, object> data = Dto.Obj(
+                Dto.Field("order", "clean"),
+                Dto.Field("queue", body.Queue == true),
+                Dto.Field("pawn", CommandUtil.PawnSummary(pawn)),
+                Dto.Field("outcome", issued ? "jobIssued" : "rejected"),
+                Dto.Field("reason", reason));
+            foreach (KeyValuePair<string, object> pair in found)
+            {
+                data[pair.Key] = pair.Value;
+            }
+            data["currentJob"] = PawnReadService.SerializeCurrentJob(pawn);
+            data["queuedJobs"] = PawnReadService.SerializeQueuedJobs(pawn);
+            return new CommandResult(issued, data);
         }
 
         // Gives the order unless the pawn is already carrying it out. A queued order is already

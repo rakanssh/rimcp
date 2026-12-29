@@ -3,9 +3,8 @@
   <name>RimMCP</name>
   <author>rakan</author>
   <packageId>rakanssh.rimcp</packageId>
-  <modVersion>1.2.0</modVersion>
+  <modVersion>2.0.0</modVersion>
   <supportedVersions>
-    <li>1.6</li>
     <li>1.7</li>
   </supportedVersions>
   <description>Agentic intelligence for the Rim.
@@ -43,7 +42,7 @@ Things to try
 • "Keep me posted on anything that needs my attention."
 
 Requirements
-• RimWorld 1.6 or 1.7.
+• RimWorld 1.7 only, from RimMCP 2.0. On RimWorld 1.6, stay on RimMCP 1.x.
 • An AI client with support for local (stdio) MCP servers. Tested with Codex, Claude Code &amp; OpenCode.
 
 Setup

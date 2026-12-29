@@ -23,6 +23,13 @@ namespace RiMCP.Command
         public static void Report(Dictionary<string, object> data, string tool, string subject, IEnumerable<Window> opened, Interaction continuing = null, Thing selected = null, ActionOrigin origin = null)
         {
             List<object> dialogs = new List<object>();
+            List<Window> openedNow = opened.ToList();
+            opened = openedNow;
+            List<string> replaced = openedNow.Any(window => window is FloatMenu) ? Interactions.TakeReplaced() : new List<string>();
+            if (replaced.Count > 0)
+            {
+                data["replacedDialogs"] = replaced.ToArray();
+            }
             if (continuing != null && continuing.State == Interaction.Open)
             {
                 dialogs.Add(Interactions.Describe(continuing));

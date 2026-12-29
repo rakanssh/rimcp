@@ -26,3 +26,5 @@ RiMCP/Tools/McpProxy/*
 *.log
 *.tmp
 *.temp
+
+tests/HeadlessFixture/Assemblies/

@@ -29,15 +29,22 @@ namespace RiMCP.Read
 
         public static object SummarizeResources(Map map, List<ResourceGroup> groups)
         {
-            int medicine = groups.Where(group => group.IsMedicine).Sum(group => group.Count);
-            int meals = groups.Where(group => group.IsMeal).Sum(group => group.Count);
             int foodTypes = groups.Count(group => group.Nutrition > 0f);
             return Dto.Obj(
                 Dto.Field("trackedTypes", groups.Count),
                 Dto.Field("foodTypes", foodTypes),
                 Dto.Field("storedHumanNutrition", StoredHumanNutrition(map)),
-                Dto.Field("meals", meals),
-                Dto.Field("medicine", medicine));
+                Dto.Field("meals", Split(groups.Where(group => group.IsMeal))),
+                Dto.Field("medicine", Split(groups.Where(group => group.IsMedicine))),
+                Dto.Field("countsFrom", "stored is what the game's Low food and Low medicine alerts count: things in stockpiles and shelves (ResourceCounter). outsideStorage lies elsewhere on the map, unhauled, and the alerts leave it out."));
+        }
+
+        // Stored (in a stockpile or shelf, as ResourceCounter counts) apart from the rest on the map.
+        private static object Split(IEnumerable<ResourceGroup> groups)
+        {
+            List<ResourceGroup> list = groups.ToList();
+            int total = list.Sum(group => group.Count), stored = list.Sum(group => group.Stored);
+            return Dto.Obj(Dto.Field("stored", stored), Dto.Field("outsideStorage", total - stored), Dto.Field("total", total));
         }
 
         // The food the game counts for the Low food alert: fresh, unfogged, human-edible food in
@@ -73,6 +80,10 @@ namespace RiMCP.Read
                     groups[thing.def.defName] = group;
                 }
                 group.Count += Math.Max(1, thing.stackCount);
+                if (thing.IsInAnyStorage())
+                {
+                    group.Stored += Math.Max(1, thing.stackCount);
+                }
                 group.Stacks++;
                 group.HitPoints += thing.HitPoints;
                 if (thing.IsForbidden(Faction.OfPlayer))
@@ -106,6 +117,7 @@ namespace RiMCP.Read
                 Dto.Field("group", group.Group),
                 Dto.Field("thingCategories", group.ThingCategories),
                 Dto.Field("count", group.Count),
+                Dto.Field("stored", group.Stored),
                 Dto.Field("stacks", group.Stacks),
                 Dto.Field("estimatedNutrition", group.Nutrition),
                 Dto.Field("forbiddenStacks", group.ForbiddenStacks),
@@ -139,6 +151,8 @@ namespace RiMCP.Read
             public readonly bool IsMedicine;
             public readonly bool IsMeal;
             public int Count;
+            // In a stockpile or on a shelf, as the game's ResourceCounter counts.
+            public int Stored;
             public int Stacks;
             public int HitPoints;
             public int ForbiddenStacks;

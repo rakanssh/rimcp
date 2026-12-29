@@ -117,7 +117,7 @@ namespace RiMCP.Command
                 throw new CommandException(400, "Give option (an id from the letter's options in get_events), or dismiss: true.");
             }
             ChoiceLetter choiceLetter = letter as ChoiceLetter;
-            if (choiceLetter == null)
+            if (choiceLetter == null || letter is ChoiceLetter_GrowthMoment)
             {
                 throw new CommandException(409, "'" + label + "' " + EventReadService.LeftToPlayer(letter));
             }

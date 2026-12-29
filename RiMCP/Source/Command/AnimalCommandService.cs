@@ -58,6 +58,178 @@ namespace RiMCP.Command
                 Dto.Field("designation", CurrentAnimalDesignation(context.Map, pawn))));
         }
 
+        // Mark count wild animals of a species to hunt or tame, nearest first: to the colony, a cell
+        // or a pawn; or clear the marks on a species with action none.
+        public static BridgeResponse SetSpeciesDesignation(BridgeRequest request, RouteMatch route)
+        {
+            SetSpeciesDesignationBody body = CommandUtil.ReadBody<SetSpeciesDesignationBody>(request);
+            string action = NormalizeAction(body.Action);
+            if (action == "slaughter")
+            {
+                throw new CommandException(400, "Slaughter is for colony animals: use designate_animal one at a time, or set_auto_slaughter.");
+            }
+            if (string.IsNullOrWhiteSpace(body.Species))
+            {
+                throw new CommandException(400, "Missing required field 'species' (a defName from list_pawns filter=wildAnimals groupBy=species).");
+            }
+            if (action != "none" && (!body.Count.HasValue || body.Count.Value < 1))
+            {
+                throw new CommandException(400, "Give count: how many to mark (at least 1).");
+            }
+            string requestId = CommandUtil.ValidateRequestId(body.RequestId);
+            CommandContext context = CommandUtil.ContextFor(body.MapId);
+            CommandUtil.RequireMap(context);
+            Map map = context.Map;
+            RequestKey key = RequestKey.For("designate_animals", requestId, map, body.Species, action, body.Count, body.Near, body.Adults);
+            return CommandReceipts.Once(context, key, () => MarkSpecies(map, body, action));
+        }
+
+        private static CommandResult MarkSpecies(Map map, SetSpeciesDesignationBody body, string action)
+        {
+            string species = body.Species.Trim();
+            List<Pawn> all = Wildlife.WildAnimals(map).Where(pawn => string.Equals(pawn.def.defName, species, StringComparison.OrdinalIgnoreCase) || string.Equals(pawn.def.label, species, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (all.Count == 0)
+            {
+                throw new CommandException(404, "No wild " + species + " seen on this map. list_pawns filter=wildAnimals groupBy=species lists the species here.");
+            }
+            ThingDef def = all[0].def;
+            AgentLog.About(action == "none" ? "Clear the marks on wild " + def.label : "Mark " + body.Count + " " + def.label + " to " + action);
+            DesignationDef target = DesignationForAction(action);
+            if (target == null)
+            {
+                List<string> cleared = new List<string>();
+                foreach (Pawn pawn in all.Where(pawn => CurrentAnimalDesignations(map, pawn).Count > 0))
+                {
+                    RemoveAnimalDesignations(map, pawn);
+                    cleared.Add(ReadUtil.ThingId(pawn));
+                }
+                AgentLog.Done(cleared.Count == 0 ? "No wild " + def.label + " was marked" : "Cleared the marks on " + cleared.Count + " " + def.label);
+                return new CommandResult(cleared.Count > 0, Dto.Obj(Dto.Field("species", def.defName), Dto.Field("cleared", cleared.ToArray())));
+            }
+
+            string from;
+            IntVec3 near = Near(map, body.Near, out from);
+            List<string> skipped = new List<string>();
+            int already = all.Count(pawn => map.designationManager.DesignationOn(pawn, target) != null);
+            List<Pawn> candidates = new List<Pawn>();
+            foreach (Pawn pawn in all.Where(pawn => map.designationManager.DesignationOn(pawn, target) == null).OrderBy(pawn => pawn.Position.DistanceToSquared(near)))
+            {
+                if (body.Adults == true && !pawn.ageTracker.Adult)
+                {
+                    continue;
+                }
+                try
+                {
+                    ValidateDesignationAction(map, pawn, action);
+                    candidates.Add(pawn);
+                }
+                catch (CommandException refused)
+                {
+                    skipped.Add(ReadUtil.ThingId(pawn) + ": " + refused.Message);
+                }
+            }
+            List<object> marked = new List<object>();
+            foreach (Pawn pawn in candidates.Take(body.Count.Value))
+            {
+                RemoveAnimalDesignations(map, pawn);
+                map.designationManager.AddDesignation(new Designation(new LocalTargetInfo(pawn), target, null));
+                marked.Add(Dto.Obj(
+                    Dto.Field("id", ReadUtil.ThingId(pawn)),
+                    Dto.Field("adult", pawn.ageTracker.Adult),
+                    Dto.Field("position", ReadUtil.Cell(pawn.Position)),
+                    Dto.Field("distance", (int)Math.Round(pawn.Position.DistanceTo(near)))));
+            }
+            List<string> warnings = new List<string>();
+            if (marked.Count < body.Count.Value)
+            {
+                warnings.Add("Only " + marked.Count + " more could be marked" + (body.Adults == true ? " (adults only)" : "") + "; " + already + " were already marked to " + action + ".");
+            }
+            if (marked.Count > 0)
+            {
+                warnings.AddRange(MarkWarnings(map, candidates[0], action));
+            }
+            AgentLog.Done("Marked " + marked.Count + " " + def.label + " to " + action);
+            return new CommandResult(marked.Count > 0, Dto.Obj(
+                Dto.Field("species", def.defName),
+                Dto.Field("action", action),
+                Dto.Field("nearestTo", from),
+                Dto.Field("marked", marked.ToArray()),
+                Dto.Field("alreadyMarked", already),
+                Dto.Field("skipped", skipped.Count == 0 ? null : skipped.Take(10).ToArray()),
+                Dto.Field("warnings", warnings.Count == 0 ? null : warnings.ToArray())));
+        }
+
+        // The warnings the game's Hunt and Tame designators give (Designator_Hunt.ShowDesignationWarnings,
+        // TameUtility.ShowDesignationWarnings).
+        private static List<string> MarkWarnings(Map map, Pawn pawn, string action)
+        {
+            List<string> warnings = new List<string>();
+            if (action == "hunt")
+            {
+                List<Pawn> hunters = map.mapPawns.FreeColonistsSpawned.Where(p => p.workSettings != null && p.workSettings.WorkIsActive(WorkTypeDefOf.Hunting)).ToList();
+                if (hunters.Count == 0)
+                {
+                    warnings.Add("MessageNoHuntersAvailable".Translate().ToString().StripTags());
+                }
+                else if (!hunters.Any(p => !p.Downed && WorkGiver_HunterHunt.HasHuntingWeapon(p)))
+                {
+                    warnings.Add("MessageNoHuntersWithProperWeapon".Translate().ToString().StripTags());
+                }
+                if (pawn.RaceProps.manhunterOnDamageChance >= 0.015f)
+                {
+                    warnings.Add("MessageAnimalsGoPsychoHunted".Translate(pawn.kindDef.GetLabelPlural().CapitalizeFirst(), PawnUtility.GetManhunterOnDamageChance(pawn).ToStringPercent(), pawn.Named("ANIMAL")).CapitalizeFirst().ToString().StripTags());
+                }
+            }
+            else if (action == "tame")
+            {
+                List<Pawn> handlers = map.mapPawns.FreeColonistsSpawned.Where(p => !p.WorkTypeIsDisabled(WorkTypeDefOf.Handling) && p.skills != null &&
+                    p.health.capacities.CapableOf(PawnCapacityDefOf.Talking) && p.health.capacities.CapableOf(PawnCapacityDefOf.Manipulation)).ToList();
+                if (handlers.Count > 0)
+                {
+                    Pawn best = handlers.OrderByDescending(p => p.skills.GetSkill(SkillDefOf.Animals).Level).First();
+                    int level = best.skills.GetSkill(SkillDefOf.Animals).Level;
+                    int need = TrainableUtility.MinimumHandlingSkill(pawn);
+                    if (need > level)
+                    {
+                        warnings.Add("MessageNoHandlerSkilledEnough".Translate(pawn.kindDef.label, need.ToStringCached(), SkillDefOf.Animals.LabelCap, best.LabelShort, level, pawn.Named("ANIMAL"), best.Named("HANDLER")).ToString().StripTags());
+                    }
+                }
+                float revenge = PawnUtility.GetManhunterOnTameFailChance(pawn);
+                if (revenge > 0f)
+                {
+                    warnings.Add(pawn.def.LabelCap + " turns on its tamer " + revenge.ToStringPercent() + " of the times a tame attempt fails.");
+                }
+            }
+            return warnings;
+        }
+
+        private static IntVec3 Near(Map map, string near, out string from)
+        {
+            if (string.IsNullOrWhiteSpace(near) || near.Trim().ToLowerInvariant() == "colony")
+            {
+                return Wildlife.ColonyCentre(map, out from);
+            }
+            string[] parts = near.Split(',');
+            int x, z;
+            if (parts.Length == 2 && int.TryParse(parts[0].Trim(), out x) && int.TryParse(parts[1].Trim(), out z))
+            {
+                IntVec3 cell = new IntVec3(x, 0, z);
+                if (!cell.InBounds(map))
+                {
+                    throw new CommandException(400, "near " + near + " is off the map.");
+                }
+                from = "cell " + x + "," + z;
+                return cell;
+            }
+            Pawn pawn = PawnReadService.FindPawn(map, near.Trim());
+            if (pawn == null || !pawn.Spawned)
+            {
+                throw new CommandException(400, "near must be colony, a cell x,z, or a pawn id on this map.");
+            }
+            from = AgentLog.Name(pawn);
+            return pawn.Position;
+        }
+
         public static BridgeResponse SetTraining(BridgeRequest request, RouteMatch route)
         {
             string pawnId = route["pawnId"];
@@ -288,6 +460,31 @@ namespace RiMCP.Command
 
             [DataMember(Name = "action")]
             public string Action { get; set; }
+        }
+
+        [DataContract]
+        private sealed class SetSpeciesDesignationBody
+        {
+            [DataMember(Name = "mapId")]
+            public string MapId { get; set; }
+
+            [DataMember(Name = "species")]
+            public string Species { get; set; }
+
+            [DataMember(Name = "action")]
+            public string Action { get; set; }
+
+            [DataMember(Name = "count")]
+            public int? Count { get; set; }
+
+            [DataMember(Name = "near")]
+            public string Near { get; set; }
+
+            [DataMember(Name = "adults")]
+            public bool? Adults { get; set; }
+
+            [DataMember(Name = "requestId")]
+            public string RequestId { get; set; }
         }
 
         [DataContract]

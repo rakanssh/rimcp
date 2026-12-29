@@ -19,6 +19,10 @@ namespace RiMCP.Command
         public bool Bleeding;
         public int Injuries;
         public string MentalState;
+        // A mental break as the game makes them (MentalBreakDef): its mental state's defName, or
+        // Catatonic (a hediff, no mental state) or RunWild (the pawn leaves the colony as a wild
+        // man). Mental states no break starts (a social fight, confusion) are not breaks.
+        public string Break;
     }
 
     internal sealed class LetterState
@@ -250,9 +254,9 @@ namespace RiMCP.Command
                 {
                     changes.Add(PawnEvent("injured", current.Tick, now, now.Bleeding ? "bleeding" : "new injury"));
                 }
-                if (now.MentalState != null && before.MentalState == null)
+                if (now.Break != null && before.Break == null)
                 {
-                    changes.Add(PawnEvent("mentalBreak", current.Tick, now, now.MentalState));
+                    changes.Add(PawnEvent("mentalBreak", current.Tick, now, now.Break));
                 }
             }
             if (current.Threat != null && previous.Threat == null)
@@ -540,7 +544,8 @@ namespace RiMCP.Command
             state.Bleeding = pawn.health.hediffSet.BleedRateTotal > 0f;
             // Fresh injuries only: scars are permanent, and diseases needing re-tending are not new harm.
             state.Injuries = pawn.health.hediffSet.hediffs.Count(hediff => hediff is Hediff_Injury && !hediff.IsPermanent());
-            state.MentalState = pawn.MentalStateDef == null ? null : ReadUtil.DefLabel(pawn.MentalStateDef);
+            state.MentalState = pawn.MentalStateDef == null ? null : pawn.MentalStateDef.defName;
+            state.Break = RiMCP.Read.MentalBreaks.Of(pawn);
             return state;
         }
     }

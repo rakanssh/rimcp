@@ -89,7 +89,27 @@ namespace RiMCP.Read
             {
                 return BridgeResponse.Error(404, "Def not found.");
             }
-            return ReadEnvelope.Ok(context, SerializeDef(def, ReadDetail.Full));
+            object serialized = SerializeDef(def, ReadDetail.Full);
+            string pawnId = context.Request.Get("pawnId");
+            if (!string.IsNullOrWhiteSpace(pawnId))
+            {
+                ThingDef thing = def as ThingDef;
+                if (thing == null || !DrugPreview.Applies(thing))
+                {
+                    return BridgeResponse.Error(400, "pawnId previews a drug or other ingestible that gives hediffs; " + def.defName + " is not one.");
+                }
+                Pawn pawn = PawnReadService.FindPawn(context.Map, pawnId);
+                if (pawn == null)
+                {
+                    return BridgeResponse.Error(404, "No pawn " + pawnId + " on map " + (context.Map == null ? "(none)" : context.Map.uniqueID.ToString()) + ".");
+                }
+                Dictionary<string, object> dto = serialized as Dictionary<string, object>;
+                if (dto != null)
+                {
+                    dto["ifTakenBy"] = DrugPreview.Preview(pawn, thing);
+                }
+            }
+            return ReadEnvelope.Ok(context, serialized);
         }
 
         private static bool TryResolveKind(string kind, out DefKind resolved)
@@ -400,6 +420,17 @@ namespace RiMCP.Read
                 dto["building"] = def.building == null ? null : Dto.Obj(
                     Dto.Field("isEdifice", def.building.isEdifice),
                     Dto.Field("buildingTags", def.building.buildingTags));
+                if (detail == ReadDetail.Full)
+                {
+                    List<RecipeDef> offers = def.building != null || def.IsWorkTable ? def.AllRecipes : null;
+                    dto["researchPrerequisites"] = Research(def.researchPrerequisites);
+                    dto["recipes"] = offers == null || offers.Count == 0 ? null : offers.Take(300).Select(offered => (object)Dto.Obj(
+                        Dto.Field("defName", offered.defName),
+                        Dto.Field("label", offered.LabelCap.ToString()),
+                        Dto.Field("availableNow", Current.Game == null ? null : (object)offered.AvailableNow))).ToArray();
+                    dto["madeBy"] = MadeBy(def, 20);
+                    dto["colonyHas"] = def.building != null ? (object)ColonyBuildings(def).Count : null;
+                }
                 dto["statBases"] = def.statBases == null
                     ? new object[0]
                     : def.statBases.OrderBy(stat => stat.stat.defName).Select(stat => Dto.Obj(
@@ -428,7 +459,60 @@ namespace RiMCP.Read
                         Dto.Field("count", ingredient.GetBaseCount()),
                         Dto.Field("filterSummary", ingredient.filter == null ? null : ingredient.filter.Summary))).ToArray();
             }
+            if (detail == ReadDetail.Full)
+            {
+                // Where it can be made (ThingDef.AllRecipes reversed), and what unlocks it.
+                List<ResearchProjectDef> research = new List<ResearchProjectDef>();
+                if (recipe.researchPrerequisite != null)
+                {
+                    research.Add(recipe.researchPrerequisite);
+                }
+                if (recipe.researchPrerequisites != null)
+                {
+                    research.AddRange(recipe.researchPrerequisites);
+                }
+                dto["researchPrerequisites"] = Research(research);
+                dto["availableNow"] = Current.Game == null ? null : (object)recipe.AvailableNow;
+                dto["skillRequirements"] = recipe.skillRequirements == null || recipe.skillRequirements.Count == 0 ? null : recipe.skillRequirements.Select(requirement => (object)Dto.Obj(
+                    Dto.Field("skill", requirement.skill.defName),
+                    Dto.Field("minLevel", requirement.minLevel))).ToArray();
+                dto["benches"] = recipe.AllRecipeUsers.Select(bench => (object)Dto.Obj(
+                    Dto.Field("defName", bench.defName),
+                    Dto.Field("label", bench.LabelCap.ToString()),
+                    Dto.Field("researchPrerequisites", Research(bench.researchPrerequisites)),
+                    Dto.Field("colonyHas", bench.building != null ? (object)ColonyBuildings(bench).Count : null),
+                    Dto.Field("colonyHasPowered", bench.building != null && bench.HasComp(typeof(CompPowerTrader)) ? (object)ColonyBuildings(bench).Count(building => building.TryGetComp<CompPowerTrader>() == null || building.TryGetComp<CompPowerTrader>().PowerOn) : null))).ToArray();
+            }
             return dto;
+        }
+
+        // The recipes that make a thing, with their benches, research and how many benches the colony has.
+        internal static object[] MadeBy(ThingDef def, int limit)
+        {
+            List<RecipeDef> makers = DefDatabase<RecipeDef>.AllDefsListForReading.Where(maker => maker.products != null && maker.products.Any(product => product.thingDef == def)).ToList();
+            return makers.Count == 0 ? null : makers.Take(limit).Select(maker => (object)Dto.Obj(
+                Dto.Field("recipe", maker.defName),
+                Dto.Field("label", maker.LabelCap.ToString()),
+                Dto.Field("availableNow", Current.Game == null ? null : (object)maker.AvailableNow),
+                Dto.Field("benches", maker.AllRecipeUsers.Select(bench => (object)Dto.Obj(
+                    Dto.Field("defName", bench.defName),
+                    Dto.Field("colonyHas", bench.building != null ? (object)ColonyBuildings(bench).Count : null))).ToArray()))).ToArray();
+        }
+
+        private static object[] Research(IEnumerable<ResearchProjectDef> projects)
+        {
+            List<ResearchProjectDef> list = projects == null ? new List<ResearchProjectDef>() : projects.Where(project => project != null).Distinct().ToList();
+            return list.Count == 0 ? null : list.Select(project => (object)Dto.Obj(
+                Dto.Field("defName", project.defName),
+                Dto.Field("label", project.LabelCap.ToString()),
+                Dto.Field("finished", Current.Game == null ? null : (object)project.IsFinished))).ToArray();
+        }
+
+        // The colony's buildings of a def on its maps (a pawn-carried mod pack aside).
+        private static List<Building> ColonyBuildings(ThingDef def)
+        {
+            return Current.Game == null || Find.Maps == null ? new List<Building>() : Find.Maps.Where(map => map.IsPlayerHome || map.mapPawns.FreeColonistsSpawnedCount > 0)
+                .SelectMany(map => map.listerBuildings.AllBuildingsColonistOfDef(def)).ToList();
         }
 
         private static string KindForDef(Def def)
