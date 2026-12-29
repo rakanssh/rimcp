@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>RimMCP headless fixture</name>
+  <author>rakan</author>
+  <packageId>rakanssh.rimcp.headlessfixture</packageId>
+  <supportedVersions>
+    <li>1.7</li>
+  </supportedVersions>
+  <description>Test only: scripts/headless-smoke.sh loads it into the throwaway quicktest game to place what the smoke cases need. Never install it in a real game.</description>
+</ModMetaData>

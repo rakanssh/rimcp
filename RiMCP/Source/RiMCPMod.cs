@@ -17,6 +17,18 @@ namespace RiMCP
         public static RiMCPSettings Settings;
         private static string modRootPath;
 
+        // The agent reference shipped with the mod: its index of game-rules files.
+        public static string AgentReferencePath
+        {
+            get { return modRootPath == null ? null : System.IO.Path.GetFullPath(System.IO.Path.Combine(modRootPath, "Docs", "agent-reference", "README.md")); }
+        }
+
+        // The rimcp-events skill shipped with the mod: how to read the watch log's lines.
+        public static string EventsSkillPath
+        {
+            get { return modRootPath == null ? null : System.IO.Path.GetFullPath(System.IO.Path.Combine(modRootPath, "Skills", "rimcp-events", "SKILL.md")); }
+        }
+
         public RiMCPMod(ModContentPack content) : base(content)
         {
             modRootPath = content.RootDir;
@@ -25,6 +37,7 @@ namespace RiMCP
             BridgeRuntime.Configure(Settings);
             RiMCPUnityDriver.EnsureStarted();
             BridgeRuntime.ApplySettings();
+            Util.BuildInfo.LogAtStartup();
         }
 
         public override string SettingsCategory()
@@ -52,6 +65,8 @@ namespace RiMCP
         private static string search = "";
         private static Vector2 toolScroll;
         private static Vector2 activityScroll;
+        private static string holdBuffer;
+        private static string gapBuffer;
 
         public override void DoSettingsWindowContents(Rect inRect)
         {
@@ -440,7 +455,28 @@ namespace RiMCP
             where.Begin(new Rect(shown.x, shown.y + 34f, 464f, 30f));
             where.CheckboxLabeled("Show where agents act", ref Settings.ShowWhereAgentsAct, "An agent cursor glides to where an agent just changed something, and a short pulse marks it on the map.");
             where.End();
-            rect = new Rect(rect.x, rect.y + 72f, rect.width, rect.height - 72f);
+            float row = shown.y + 72f;
+            Widgets.Label(new Rect(shown.x, row, 260f, 30f), "Notifications in the watch log:");
+            Widgets.CheckboxLabeled(new Rect(shown.x + 264f, row, 100f, 28f), "Letters", ref Settings.NotifyLetters);
+            Widgets.CheckboxLabeled(new Rect(shown.x + 376f, row, 116f, 28f), "Messages", ref Settings.NotifyMessages);
+            Widgets.CheckboxLabeled(new Rect(shown.x + 504f, row, 90f, 28f), "Alerts", ref Settings.NotifyAlerts);
+            TooltipHandler.TipRegion(new Rect(shown.x, row, 600f, 30f), "Every letter, on-screen message and alert you get is written as a line to watch-events.jsonl in the game's save-data folder, for agents to follow without setting a watch.");
+            string minimum = Watch.NotificationFeed.Severity(Settings.NotifyMinSeverity) ?? "low";
+            if (Button(new Rect(shown.x + 606f, row, 170f, 28f), "At least: " + minimum))
+            {
+                Find.WindowStack.Add(new FloatMenu(Watch.NotificationFeed.Severities
+                    .Select(level => new FloatMenuOption(level, () => Settings.NotifyMinSeverity = level)).ToList()));
+            }
+            row += 34f;
+            Widgets.Label(new Rect(shown.x, row, 260f, 30f), "Alerts that flap:");
+            Widgets.Label(new Rect(shown.x + 264f, row, 120f, 28f), "Hold (game min)");
+            Widgets.TextFieldNumeric(new Rect(shown.x + 386f, row, 50f, 28f), ref Settings.NotifyAlertHoldMinutes, ref holdBuffer, 0f, 1440f);
+            Widgets.Label(new Rect(shown.x + 448f, row, 110f, 28f), "Gap (game min)");
+            Widgets.TextFieldNumeric(new Rect(shown.x + 560f, row, 50f, 28f), ref Settings.NotifyAlertGapMinutes, ref gapBuffer, 0f, 1440f);
+            Widgets.CheckboxLabeled(new Rect(shown.x + 622f, row, 170f, 28f), "Critical at once", ref Settings.NotifyCriticalBypassesHold);
+            Widgets.CheckboxLabeled(new Rect(shown.x + 804f, row, 140f, 28f), "Write all raw", ref Settings.NotifyAlertsRaw);
+            TooltipHandler.TipRegion(new Rect(shown.x, row, 950f, 30f), "An alert is written only once it has shown for the hold without a break (critical ones at once if ticked). One back within the gap after clearing is written once as flapping, then again once it has stayed one way that long. A move between two alerts for the same colonists, such as minor to major break risk, is one line. Write all raw writes every change as the game makes it.");
+            rect = new Rect(rect.x, rect.y + 144f, rect.width, rect.height - 144f);
             float half = (rect.width - 12f) / 2f;
             Rect calls = new Rect(rect.x, rect.y, half, rect.height);
             Rect recent = new Rect(calls.xMax + 12f, rect.y, half, rect.height);

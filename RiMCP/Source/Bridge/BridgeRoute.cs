@@ -99,6 +99,40 @@ namespace RiMCP.Bridge
             return true;
         }
 
+        // One character per segment, a literal before a capture, so ordering by it puts the most
+        // specific of two templates that could match the same path first.
+        public string Specificity
+        {
+            get
+            {
+                char[] key = new char[templateSegments.Length];
+                for (int i = 0; i < templateSegments.Length; i++)
+                {
+                    key[i] = IsCapture(templateSegments[i]) ? '1' : '0';
+                }
+                return new string(key);
+            }
+        }
+
+        // Whether every path the other route is written for also matches this one: same length,
+        // and at each place this one captures or has the same literal. Two routes that capture
+        // at the same place are the same route twice.
+        public bool Covers(BridgeRoute other)
+        {
+            if (templateSegments.Length != other.templateSegments.Length)
+            {
+                return false;
+            }
+            for (int i = 0; i < templateSegments.Length; i++)
+            {
+                if (!IsCapture(templateSegments[i]) && (IsCapture(other.templateSegments[i]) || !string.Equals(templateSegments[i], other.templateSegments[i], StringComparison.Ordinal)))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static bool IsCapture(string segment)
         {
             return segment.Length > 2 && segment[0] == '{' && segment[segment.Length - 1] == '}';

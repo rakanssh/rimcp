@@ -21,7 +21,7 @@ const WORKERS: usize = 8;
 const ACCESS_POLL_SECONDS: u64 = 5;
 // Newest first: a client asking for one of these gets it, any other the newest.
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "RimMCP plays a running RimWorld game. Start with get_game_context: it says whether the game is at the main menu, in new-game setup, or playing, and which map is shown. Then get_colony_status lists what needs attention. Reads default to a short summary; ask for more with detail or include only when needed. Give each change a requestId, so a retry is safe. Read a reply's dialogs: a question the game asks waits for answer_dialog, or for the player. Use tell_player to tell the player what you are doing.";
+const INSTRUCTIONS: &str = "RimMCP plays a running RimWorld game. Start with get_game_context: it says whether the game is at the main menu, in new-game setup, or playing, and which map is shown; agentReference is the path of a game-rules reference to open when a name in a reply is unclear. Then get_colony_status lists what needs attention. Reads default to a short summary; ask for more with detail or include only when needed. Give each change a requestId, so a retry is safe. Read a reply's dialogs: a question the game asks waits for answer_dialog, or for the player. Use tell_player to tell the player what you are doing. To be told of events, call list_watches: skillFile is the rimcp-events skill on reading the event feed; read it first. A watcher hands you lines only between your turns, so catch up with list_watch_events before acting on a line or summing up for the player.";
 
 type ProxyError = Box<dyn Error>;
 

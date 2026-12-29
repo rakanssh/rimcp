@@ -21,6 +21,8 @@ namespace RiMCP.Read
 
             return ReadEnvelope.Ok(context, Dto.Obj(
                 Dto.Field("programState", Current.ProgramState.ToString()),
+                Dto.Field("versions", RiMCP.Util.BuildInfo.Describe()),
+                Dto.Field("agentReference", RiMCPMod.AgentReferencePath),
                 Dto.Field("world", SerializeWorldInfo()),
                 Dto.Field("time", SerializeTime(context.Tick, context.Map)),
                 Dto.Field("currentMap", ReadUtil.MapSummary(context.Map)),
@@ -36,24 +38,49 @@ namespace RiMCP.Read
             List<PawnReadService.PawnRole> pawns = PawnReadService.PawnsForFilter(context.Map, "all").ToList();
             List<Pawn> core = pawns.Where(role => PawnReadService.IsCoreRole(role.Role)).Select(role => role.Pawn).ToList();
             List<Pawn> hostiles = pawns.Where(role => role.Role == "hostile").Select(role => role.Pawn).ToList();
-            List<ResourceReadService.ResourceGroup> resources = ResourceReadService.CollectResources(context.Map).ToList();
-            FoodSummary food = context.Map.IsPlayerHome ? FoodSummary.Of(context.Map) : null;
-            List<object> risks = BuildRisks(context.Map, core, hostiles, food);
+            // One section that fails is reported as failed; the rest of the dashboard still comes back.
+            List<object> failed = new List<object>();
+            List<ResourceReadService.ResourceGroup> resources = Section(failed, "resources", () => ResourceReadService.CollectResources(context.Map).ToList());
+            FoodSummary food = context.Map.IsPlayerHome ? Section(failed, "food", () => FoodSummary.Of(context.Map)) : null;
+            List<object> risks = Section(failed, "topRisks", () => BuildRisks(context.Map, core, hostiles, food));
 
-            return ReadEnvelope.Ok(context, Dto.Obj(
+            Dictionary<string, object> status = Dto.Obj(
                 Dto.Field("map", ReadUtil.MapSummary(context.Map)),
                 Dto.Field("time", SerializeTime(context.Tick, context.Map)),
                 Dto.Field("topRisks", risks),
-                Dto.Field("pawns", CountPawns(pawns)),
-                Dto.Field("resources", ResourceReadService.SummarizeResources(context.Map, resources)),
-                Dto.Field("food", food == null ? null : food.ToDto(context.Map)),
-                Dto.Field("medical", MedicalSummary(core)),
-                Dto.Field("mood", MoodSummary(core)),
-                Dto.Field("threats", ThreatReadService.SummarizeThreats(context.Map)),
-                Dto.Field("environment", EnvironmentReadService.SummarizeEnvironment(context.Map)),
-                Dto.Field("power", PowerReadService.SummarizePower(context.Map)),
-                Dto.Field("currentResearch", ResearchReadService.SerializeProject(ResearchReadService.CurrentProject(), ReadDetail.Summary)),
-                Dto.Field("recentEvents", RecentEvents(8))));
+                Dto.Field("pawns", Section(failed, "pawns", () => CountPawns(pawns))),
+                Dto.Field("resources", resources == null ? null : Section(failed, "resources", () => ResourceReadService.SummarizeResources(context.Map, resources))),
+                Dto.Field("food", food == null ? null : Section(failed, "food", () => food.ToDto(context.Map))),
+                Dto.Field("medical", Section(failed, "medical", () => MedicalSummary(core))),
+                Dto.Field("mood", Section(failed, "mood", () => MoodSummary(core))),
+                Dto.Field("threats", Section(failed, "threats", () => ThreatReadService.SummarizeThreats(context.Map))),
+                Dto.Field("environment", Section(failed, "environment", () => EnvironmentReadService.SummarizeEnvironment(context.Map))),
+                Dto.Field("power", Section(failed, "power", () => PowerReadService.SummarizePower(context.Map))),
+                Dto.Field("currentResearch", Section(failed, "currentResearch", () => ResearchReadService.SerializeProject(ResearchReadService.CurrentProject(), ReadDetail.Summary))),
+                Dto.Field("recentEvents", Section(failed, "recentEvents", () => RecentEvents(8))));
+            if (failed.Count > 0)
+            {
+                status["failedSections"] = failed.ToArray();
+            }
+            return ReadEnvelope.Ok(context, status);
+        }
+
+        // A dashboard section, or null with the failure noted (and logged once) when it throws.
+        internal static T Section<T>(List<object> failed, string name, Func<T> read) where T : class
+        {
+            try
+            {
+                return read();
+            }
+            catch (Exception ex)
+            {
+                if (!failed.Cast<Dictionary<string, object>>().Any(each => (string)each["section"] == name))
+                {
+                    failed.Add(Dto.Obj(Dto.Field("section", name), Dto.Field("error", ex.GetType().Name + ": " + ex.Message)));
+                }
+                Log.ErrorOnce("RimMCP: get_colony_status section " + name + " failed: " + ex, ("RiMCP.status." + name + ex.GetType().Name).GetHashCode());
+                return null;
+            }
         }
 
         public static object SerializeTime(int ticks, Map map)
@@ -183,36 +210,108 @@ namespace RiMCP.Read
         private static List<object> BuildRisks(Map map, List<Pawn> core, List<Pawn> hostiles, FoodSummary food)
         {
             List<object> risks = new List<object>();
-            int downed = core.Count(pawn => pawn.Downed);
-            if (downed > 0)
+            List<Pawn> downed = core.Where(pawn => pawn.Downed).ToList();
+            if (downed.Count > 0)
             {
-                risks.Add(Risk("medical", "downedCorePawns", "Downed core pawns need attention.", downed, "list_pawns?filter=core&include=health"));
+                risks.Add(Risk("medical", "downedCorePawns", "Downed core pawns need attention: " + Names(downed) + ".", downed.Count, "list_pawns?filter=core&include=health",
+                    PawnCulprits(downed, pawn => pawn.InBed() ? "downed, in bed" : pawn.ParentHolder is Pawn_CarryTracker ? "downed, being carried by " + ((Pawn_CarryTracker)pawn.ParentHolder).pawn.LabelShortCap : "downed, not in bed")));
             }
-            int lowMood = core.Count(pawn => pawn.needs != null && pawn.needs.mood != null && pawn.needs.mood.CurLevelPercentage < 0.35f);
-            if (lowMood > 0)
+            List<Pawn> lowMood = core.Where(pawn => pawn.needs != null && pawn.needs.mood != null && pawn.needs.mood.CurLevelPercentage < 0.35f).ToList();
+            if (lowMood.Count > 0)
             {
-                risks.Add(Risk("mood", "lowMood", "Core pawns are below mental break comfort range.", lowMood, "list_pawns?filter=core&include=needs"));
+                risks.Add(Risk("mood", "lowMood", "Core pawns are below mental break comfort range: " + Names(lowMood) + ".", lowMood.Count, "list_pawns?filter=core&include=needs",
+                    PawnCulprits(lowMood, pawn => "mood " + Math.Round(pawn.needs.mood.CurLevelPercentage * 100f) + "%" + (pawn.mindState != null && pawn.mindState.mentalBreaker != null && pawn.mindState.mentalBreaker.BreakExtremeIsImminent ? ", extreme break imminent" : pawn.mindState != null && pawn.mindState.mentalBreaker != null && pawn.mindState.mentalBreaker.BreakMajorIsImminent ? ", major break imminent" : ""))));
             }
             if (hostiles.Count > 0)
             {
-                risks.Add(Risk("threat", "hostilesPresent", "Hostile pawns are spawned on the map.", hostiles.Count, "list_threats"));
+                risks.Add(Risk("threat", "hostilesPresent", "Hostile pawns are spawned on the map.", hostiles.Count, "list_threats",
+                    PawnCulprits(hostiles, pawn => pawn.Faction == null ? "hostile" : pawn.Faction.Name)));
             }
-            int hungry = core.Count(pawn => pawn.needs != null && pawn.needs.food != null && pawn.needs.food.CurCategory >= HungerCategory.UrgentlyHungry);
-            if (hungry > 0)
+            List<Pawn> hungry = core.Where(pawn => pawn.needs != null && pawn.needs.food != null && pawn.needs.food.CurCategory >= HungerCategory.UrgentlyHungry).ToList();
+            if (hungry.Count > 0)
             {
-                risks.Add(Risk("resources", "hungryPawns", "Core pawns are urgently hungry or starving.", hungry, "list_pawns?filter=core&include=needs"));
+                risks.Add(Risk("resources", "hungryPawns", "Core pawns are urgently hungry or starving: " + Names(hungry) + ".", hungry.Count, "list_pawns?filter=core&include=needs",
+                    PawnCulprits(hungry, pawn => pawn.needs.food.CurCategory.ToString())));
             }
             // Only whether each bill is blocked: one shared scan, and counting stops at enough.
             BillInputs inputs = map == null ? null : new BillInputs(map);
-            int blockedBills = map == null ? 0 : ProductionReadService.BillRecords(map)
-                .Count(record => BillStatus.Of(record.Bill, record.Workbench, record.Giver, inputs, false).Blocking.Count > 0);
-            if (blockedBills > 0)
+            // A Forever bill with nothing to work on (a butcher bill with no corpses) is idle, its
+            // normal resting state, not blocked.
+            List<object> blocked = new List<object>();
+            int idleBills = 0;
+            if (map != null)
             {
-                risks.Add(Risk("production", "blockedBills", "Active bills cannot be done: missing ingredients, workers, fuel, or power.", blockedBills, "list_production"));
+                foreach (ProductionReadService.BillRecord record in ProductionReadService.BillRecords(map))
+                {
+                    BillStatus status = BillStatus.Of(record.Bill, record.Workbench, record.Giver, inputs, false);
+                    if (status.Blocking.Count == 0)
+                    {
+                        continue;
+                    }
+                    Bill_Production production = record.Bill as Bill_Production;
+                    bool forever = production != null && production.repeatMode == BillRepeatModeDefOf.Forever;
+                    if (forever && status.Blocking.All(blocker => (string)((Dictionary<string, object>)blocker)["kind"] == "missingIngredients"))
+                    {
+                        idleBills++;
+                        continue;
+                    }
+                    blocked.Add(Dto.Obj(
+                        Dto.Field("workbench", record.Workbench == null ? null : SummaryDto.Thing(record.Workbench)),
+                        Dto.Field("billId", record.Bill.GetUniqueLoadID()),
+                        Dto.Field("bill", record.Bill.LabelCap.ToString()),
+                        Dto.Field("blockers", status.Blocking.Select(blocker => ((Dictionary<string, object>)blocker)["message"]).ToArray())));
+                }
             }
+            if (blocked.Count > 0)
+            {
+                Dictionary<string, object> first = (Dictionary<string, object>)blocked[0];
+                risks.Add(Risk("production", "blockedBills", "Bills cannot be done: " + first["bill"] + " (" + string.Join(" ", ((object[])first["blockers"]).Cast<string>().ToArray()) + ")" + (blocked.Count > 1 ? " and " + (blocked.Count - 1) + " more" : "") + ". Forever bills with nothing to work on are idle, not counted (" + idleBills + ").", blocked.Count, "list_production", blocked.Take(5).ToArray()));
+            }
+            WorkSafetyRisks(risks, core);
             if (map != null && FoodSummary.IsLow(map))
             {
-                risks.Add(Risk("resources", "lowFood", "Stored human-edible nutrition is below the game's Low food threshold of 4 per colonist.", (int)ResourceReadService.StoredHumanNutrition(map), "list_resources"));
+                // The alert counts stored food only; food lying outside storage is named with where it
+                // lies and whether the storage that takes it has room, so the cause reads in one place.
+                FoodSummary lowFood = food ?? FoodSummary.Of(map);
+                List<object> outside = lowFood.OutsideNutrition > 0f ? lowFood.OutsideCulprits(map, 5) : new List<object>();
+                string more = outside.Count == 0 ? "" : " Another " + Math.Round(lowFood.OutsideNutrition, 1) + " nutrition lies outside storage; each culprit says whether to haul it (haul) or make room (noRoom, noStorage).";
+                risks.Add(Risk("resources", "lowFood", "Stored human-edible nutrition is below the game's Low food threshold of 4 per colonist." + more, (int)ResourceReadService.StoredHumanNutrition(map), "list_resources", outside.Count == 0 ? null : outside.ToArray()));
+            }
+            if (map != null && map.IsPlayerHome)
+            {
+                // Stored food rotting where it lies: a storeroom above 0 °C, often a freezer whose cooler fails.
+                Dictionary<Room, List<Building>> cooled = TempControl.CooledRooms(map);
+                foreach (KeyValuePair<Room, List<Thing>> pair in TempControl.RottingInStorage(map)
+                    .Select(each => new KeyValuePair<Room, List<Thing>>(each.Key, each.Value.Where(TempControl.RotsSoon).ToList()))
+                    .Where(each => each.Value.Count > 0)
+                    .OrderByDescending(each => each.Value.Sum(thing => thing.stackCount)).Take(3))
+                {
+                    bool outdoors = pair.Key.UsesOutdoorTemperature;
+                    List<Building> coolers;
+                    cooled.TryGetValue(pair.Key, out coolers);
+                    string broken = coolers == null ? null : string.Join("; ", coolers.SelectMany(cooler => TempControl.ProblemsIn(TempControl.Describe(cooler, ReadDetail.Summary))).Distinct().ToArray());
+                    string where = outdoors ? "outdoor storage" : pair.Key.GetRoomRoleLabel() + " " + EnvironmentReadService.RoomId(map, pair.Key);
+                    object[] rotting = TempControl.Rotting(pair.Value, 5);
+                    Dictionary<string, object> soonest = (Dictionary<string, object>)rotting[0];
+                    string what = pair.Value.All(thing => thing.def.IsNutritionGivingIngestible) ? "Food" : "Perishables";
+                    string label = what + " rotting in storage: " + where + " at " + Math.Round(outdoors ? map.mapTemperature.OutdoorTemp : pair.Key.Temperature, 1) + " °C"
+                        + (coolers != null ? " though " + coolers.Count + " cooler(s) target it" + (string.IsNullOrEmpty(broken) ? "" : " (" + broken + ")") : "")
+                        + "; soonest " + soonest["items"] + " " + soonest["label"] + " in " + soonest["daysUntilRot"] + " days. Counts items in stacks that rot within " + TempControl.SoonDays + " days here.";
+                    risks.Add(Risk("resources", coolers != null ? "freezerNotCold" : "storageWarm", label, pair.Value.Sum(thing => thing.stackCount), "get_environment", rotting));
+                }
+            }
+            if (map != null)
+            {
+                // Broken-down colony buildings: each is off until a colonist with Construction work brings a component.
+                List<Building> broken = map.listerBuildings.allBuildingsColonist.Where(building => building.IsBrokenDown()).ToList();
+                if (broken.Count > 0)
+                {
+                    string[] blockers = broken.Select(PowerCause.RepairBlocker).Where(blocker => blocker != null).Distinct().ToArray();
+                    risks.Add(Risk("power", "brokenDown", "Broken down, off until repaired with 1 component each by a colonist with Construction work: "
+                        + string.Join(", ", broken.Take(5).Select(building => building.LabelCap.ToString()).ToArray()) + (broken.Count > 5 ? " and " + (broken.Count - 5) + " more" : "") + "."
+                        + (blockers.Length == 0 ? "" : " Not happening: " + string.Join("; ", blockers) + "."),
+                        broken.Count, "get_building", broken.Take(5).Select(building => (object)SummaryDto.ThingWithPosition(building)).ToArray()));
+                }
             }
             if (food != null && food.Wasting)
             {
@@ -221,13 +320,83 @@ namespace RiMCP.Read
             return risks;
         }
 
-        private static object Risk(string category, string code, string label, int count, string nextRead)
+        // Patient and Firefighter work that is off, or set below a pawn's ordinary work under manual
+        // priorities, silently stops it lying down for treatment or an operation (Patient work) and
+        // fighting fires: emergency work givers jump the queue only in work types at the pawn's best
+        // priority among those that have one (Pawn_WorkSettings.CacheWorkGiversInOrder). And no one
+        // with Doctor work on means no one tends or operates.
+        private static void WorkSafetyRisks(List<object> risks, List<Pawn> core)
+        {
+            bool manual = Find.PlaySettings != null && Find.PlaySettings.useWorkPriorities;
+            List<object> culprits = new List<object>();
+            int count = 0;
+            foreach (Pawn pawn in core.Where(each => each.IsFreeColonist && each.workSettings != null && each.workSettings.EverWork))
+            {
+                List<string> issues = new List<string>();
+                int best = DefDatabase<WorkTypeDef>.AllDefsListForReading
+                    .Where(def => !pawn.WorkTypeIsDisabled(def) && pawn.workSettings.GetPriority(def) > 0)
+                    .Select(def => pawn.workSettings.GetPriority(def)).DefaultIfEmpty(0).Min();
+                foreach (string name in new[] { "Patient", "Firefighter" })
+                {
+                    WorkTypeDef work = DefDatabase<WorkTypeDef>.GetNamedSilentFail(name);
+                    if (work == null || pawn.WorkTypeIsDisabled(work))
+                    {
+                        continue;
+                    }
+                    int priority = pawn.workSettings.GetPriority(work);
+                    if (priority == 0)
+                    {
+                        issues.Add(name + " off");
+                    }
+                    else if (manual && priority > best)
+                    {
+                        issues.Add(name + " at " + priority + ", below its priority " + best + " work");
+                    }
+                }
+                if (issues.Count > 0)
+                {
+                    count++;
+                    if (culprits.Count < 5)
+                    {
+                        culprits.Add(Dto.Obj(Dto.Field("id", ReadUtil.ThingId(pawn)), Dto.Field("name", pawn.LabelShortCap), Dto.Field("reason", string.Join("; ", issues.ToArray()))));
+                    }
+                }
+            }
+            if (count > 0)
+            {
+                risks.Add(Risk("work", "patientOrFirefighterLow", "Colonists with Patient or Firefighter work off or below their other work: they will not lie down for treatment or a queued operation, or fight fires first. Set them to 1 with set_work_priorities.", count, "list_work", culprits.ToArray()));
+            }
+            WorkTypeDef doctor = DefDatabase<WorkTypeDef>.GetNamedSilentFail("Doctor");
+            List<Pawn> colonists = core.Where(each => each.IsFreeColonist).ToList();
+            if (doctor != null && colonists.Count > 1 && !colonists.Any(each => each.workSettings != null && each.workSettings.EverWork && !each.WorkTypeIsDisabled(doctor) && each.workSettings.WorkIsActive(doctor)))
+            {
+                risks.Add(Risk("work", "noDoctor", "No colonist has Doctor work on: no one will tend wounds or carry out operations.", colonists.Count, "list_work"));
+            }
+        }
+
+        private static string Names(List<Pawn> pawns)
+        {
+            return string.Join(", ", pawns.Take(5).Select(pawn => pawn.LabelShortCap).ToArray()) + (pawns.Count > 5 ? " and " + (pawns.Count - 5) + " more" : "");
+        }
+
+        private static object[] PawnCulprits(List<Pawn> pawns, Func<Pawn, string> reason)
+        {
+            return pawns.Take(5).Select(pawn => (object)Dto.Obj(
+                Dto.Field("id", ReadUtil.ThingId(pawn)),
+                Dto.Field("name", pawn.LabelShortCap),
+                Dto.Field("reason", reason(pawn)))).ToArray();
+        }
+
+        // culprits: the first few things the risk is about, with ids and the reason, so the caller
+        // can act without another read.
+        private static object Risk(string category, string code, string label, int count, string nextRead, object[] culprits = null)
         {
             return Dto.Obj(
                 Dto.Field("category", category),
                 Dto.Field("code", code),
                 Dto.Field("label", label),
                 Dto.Field("count", count),
+                Dto.Field("culprits", culprits),
                 Dto.Field("nextRead", nextRead));
         }
 

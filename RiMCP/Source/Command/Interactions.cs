@@ -43,6 +43,7 @@ namespace RiMCP.Command
         private static readonly PropertyInfo DelayExpired = typeof(Dialog_MessageBox).GetProperty("InteractionDelayExpired", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo MenuOptions = typeof(FloatMenu).GetField("options", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo MenuTitle = typeof(FloatMenu).GetField("title", BindingFlags.Instance | BindingFlags.NonPublic);
+        internal static readonly FieldInfo MenuNeedsSelection = typeof(FloatMenu).GetField("needSelection", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         private static readonly FieldInfo SliderValue = typeof(Dialog_Slider).GetField("curValue", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo SliderConfirm = typeof(Dialog_Slider).GetField("confirmAction", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -240,6 +241,12 @@ namespace RiMCP.Command
         {
             // Otherwise the menu vanishes as soon as the mouse is away from it.
             menu.vanishIfMouseDistant = false;
+            // A button's menu closes once its building is not selected, and RimMCP selects it only
+            // while pressing; the answer is given with it selected again.
+            if (MenuNeedsSelection != null)
+            {
+                MenuNeedsSelection.SetValue(menu, false);
+            }
             Func<List<FloatMenuOption>> options = () => (List<FloatMenuOption>)MenuOptions.GetValue(menu);
             return new DialogAdapter
             {
@@ -359,11 +366,93 @@ namespace RiMCP.Command
             return kept.Any(interaction => interaction.State == Interaction.Open && interaction.Dialog.Window == window);
         }
 
+        // Menus a newer menu closed, since the last call to TakeReplaced.
+        private static readonly List<string> Replaced = new List<string>();
+
+        public static List<string> TakeReplaced()
+        {
+            Update();
+            List<string> taken = Replaced.ToList();
+            Replaced.Clear();
+            return taken;
+        }
+
         public static void Update()
         {
             foreach (Interaction interaction in kept.Where(each => each.State == Interaction.Open).ToList())
             {
                 Observe(interaction);
+            }
+            Adopt();
+        }
+
+        // Conversations the game opens by itself, such as a comms console call once the pawn reaches
+        // the console, or a story event's dialog: listed by get_events like those agents' calls
+        // opened, for answer_dialog. Conversation trees, and the boxes GameRaised names: other message boxes are mostly the player's
+        // own confirmations. Each window is taken once, so one the agent left alone is not retaken.
+        private static readonly HashSet<Window> considered = new HashSet<Window>();
+
+        // Message boxes the game raises by itself, not in answer to a click (every call site of
+        // Dialog_MessageBox in the game audited for 1.7): when a pawn gets somewhere, the void
+        // monolith's last activation (JobDriver_ActivateMonolith) and the last colonist entering a
+        // cryptosleep casket (JobDriver_EnterCryptosleepCasket); and a mechanitor leaving the map
+        // without its mechs (MechanitorUtility.Notify_PawnGotoLeftMap), known by its text; and a gravship's
+        // confirmations after its launch ritual (GravshipUtility.PreLaunchConfirmation) and before landing
+        // near other settlements (SettlementProximityGoodwillUtility.CheckConfirmSettle).
+        private static readonly string[] RaisedTexts = { "MechanitorLeftMapWithoutMechs", "ConfirmGravEngineLaunch", "ConfirmLand" };
+        private static readonly System.Reflection.FieldInfo BoxText = typeof(Dialog_MessageBox).GetField("text", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+        private static bool GameRaised(Window window)
+        {
+            Dialog_MessageBox box = window as Dialog_MessageBox;
+            if (box == null || Current.Game == null || Verse.Find.Maps == null)
+            {
+                return false;
+            }
+            if (Verse.Find.Maps.Any(map => map.mapPawns.FreeColonistsSpawned.Any(pawn => pawn.CurJobDef == RimWorld.JobDefOf.ActivateMonolith || pawn.CurJobDef == RimWorld.JobDefOf.EnterCryptosleepCasket)))
+            {
+                return true;
+            }
+            string text = BoxText == null ? null : BoxText.GetValue(box) is TaggedString ? ((TaggedString)BoxText.GetValue(box)).RawText : BoxText.GetValue(box) as string;
+            return !string.IsNullOrEmpty(text) && RaisedTexts.Any(key => Fragment(key) != null && text.Contains(Fragment(key)));
+        }
+
+        // The longest fixed part of a translation, between its {placeholders}.
+        internal static string Fragment(string key)
+        {
+            TaggedString translated;
+            if (!key.TryTranslate(out translated))
+            {
+                return null;
+            }
+            string raw = translated.RawText ?? "";
+            string best = System.Text.RegularExpressions.Regex.Split(raw, @"\{[^}]*\}").Select(part => part.Trim()).OrderByDescending(part => part.Length).FirstOrDefault();
+            return best == null || best.Length < 12 ? null : best;
+        }
+
+        internal static void Adopt()
+        {
+            WindowStack stack = Current.ProgramState == ProgramState.Playing && Current.Game != null ? Verse.Find.WindowStack : null;
+            if (stack == null)
+            {
+                considered.Clear();
+                return;
+            }
+            considered.RemoveWhere(window => !stack.IsOpen(window));
+            foreach (Window window in stack.Windows)
+            {
+                if (!(window is Dialog_NodeTree || GameRaised(window)) || considered.Contains(window) || Owns(window))
+                {
+                    continue;
+                }
+                considered.Add(window);
+                DialogAdapter dialog = DialogAdapter.For(window);
+                if (dialog == null)
+                {
+                    continue;
+                }
+                string title = dialog.Title();
+                Start("answer_dialog", string.IsNullOrEmpty(title) ? (window is Dialog_MessageBox ? "A question the game asked" : "A conversation the game opened") : title, dialog);
             }
         }
 
@@ -377,6 +466,11 @@ namespace RiMCP.Command
             if (!ReferenceEquals(Current.Game, interaction.Game))
             {
                 End(interaction, Interaction.Ended, "Another game was loaded, so the dialog no longer applies.");
+            }
+            else if (!dialog.IsOpen() && dialog.Kind == "menu" && Verse.Find.WindowStack.Windows.Any(window => window != dialog.Window && window.GetType() == dialog.Window.GetType()))
+            {
+                End(interaction, Interaction.Closed, "A newer menu replaced it: the game shows one menu at a time. Answer the newer one, then open this one again.");
+                Replaced.Add(interaction.Id);
             }
             else if (!dialog.IsOpen())
             {

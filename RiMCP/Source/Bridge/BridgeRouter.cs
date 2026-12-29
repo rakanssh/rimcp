@@ -30,9 +30,22 @@ namespace RiMCP.Bridge
             { "set-storage", ZoneCommandService.SetStorage },
             { "set-growing-zone", ZoneCommandService.SetGrowingZone },
             { "check-placement", BuildService.CheckPlacement },
+            { "check-reachable", RiMCP.Read.Layout.CheckReachable },
+            { "mineables", RiMCP.Read.MineableReadService.FindMineables },
             { "place-blueprint", BuildService.PlaceBlueprint },
+            { "install-building", InstallCommandService.InstallBuilding },
+            { "trade", TradeReadService.GetTrade },
+            { "make-trade", TradeService.Trade },
+            { "caravans", CaravanReadService.GetCaravans },
+            { "order-caravan", CaravanService.OrderCaravan },
+            { "form-caravan", CaravanFormService.FormCaravan },
+            { "surgeries", SurgeryReadService.ListSurgeries },
+            { "policies", PolicyReadService.GetPolicies },
+            { "set-policy", PolicyService.SetPolicy },
+            { "set-surgery", SurgeryService.SetSurgery },
             { "set-area", ZoneCommandService.SetArea },
             { "order-pawn", PawnOrderCommandService.OrderPawn },
+            { "drop-gear", DropGearCommandService.DropGear },
             { "work", WorkReadService.ListWork },
             { "production", ProductionReadService.ListProduction },
             { "bill", ProductionReadService.GetBill },
@@ -43,6 +56,7 @@ namespace RiMCP.Bridge
             { "zones", ZoneReadService.ListZones },
             { "zone", ZoneReadService.GetZone },
             { "environment", EnvironmentReadService.GetEnvironment },
+            { "room", RoomReadService.GetRoom },
             { "power", PowerReadService.GetPower },
             { "threats", ThreatReadService.ListThreats },
             { "research", ResearchReadService.GetResearch },
@@ -67,9 +81,39 @@ namespace RiMCP.Bridge
             { "def", DefReadService.GetDef },
             { "set-pawn-drafted", PawnCommandService.SetDrafted },
             { "set-pawn-work-priority", PawnCommandService.SetWorkPriority },
+            { "set-work-priorities", WorkPriorityService.SetWorkPriorities },
+            { "set-watch", RiMCP.Watch.WatchService.SetWatch },
+            { "cancel-watch", RiMCP.Watch.WatchService.CancelWatch },
+            { "set-notifications", RiMCP.Watch.WatchService.SetNotifications },
+            { "watches", RiMCP.Watch.WatchService.ListWatches },
+            { "watch-events", RiMCP.Watch.WatchService.GetWatchEvents },
             { "set-pawn-assignment", PawnAssignmentCommandService.SetAssignment },
             { "designate-animal", AnimalCommandService.SetDesignation },
+            { "designate-animals", AnimalCommandService.SetSpeciesDesignation },
+            { "gravship", GravshipReadService.GetGravship },
+            { "launch-gravship", GravshipService.Launch },
+            { "land-gravship", GravshipService.Land },
             { "set-animal-training", AnimalCommandService.SetTraining },
+            { "set-animal-settings", AnimalManagementService.SetAnimalSettings },
+            { "auto-slaughter", AnimalManagementService.GetAutoSlaughter },
+            { "set-auto-slaughter", AnimalManagementService.SetAutoSlaughter },
+            { "set-pen", AnimalManagementService.SetPen },
+            { "transporters", TransporterReadService.GetTransporters },
+            { "rename-pawn", PawnIdentityService.RenamePawn },
+            { "banish-pawn", PawnIdentityService.BanishPawn },
+            { "growth-moment", GrowthMomentService.Choose },
+            { "create-xenogerm", GeneAssemblerService.CreateXenogerm },
+            { "start-ritual", RitualService.StartRitual },
+            { "style-pawn", StylingService.StylePawn },
+            { "use-permit", RoyaltyService.UsePermit },
+            { "entities", EntityReadService.GetEntities },
+            { "plans", PlanReadService.GetPlans },
+            { "set-plan", PlanService.SetPlan },
+            { "set-entity", EntityService.SetEntity },
+            { "mech-groups", MechGroupReadService.GetMechGroups },
+            { "set-mech-group", MechGroupService.SetMechGroup },
+            { "load-transporters", TransporterService.LoadTransporters },
+            { "launch-transporters", TransporterService.LaunchTransporters },
             { "set-research-current", ResearchCommandService.SetCurrent },
             { "set-game-speed", TimeCommandService.SetGameSpeed },
             { "advance-time", TimeCommandService.StartAdvance },
@@ -91,6 +135,7 @@ namespace RiMCP.Bridge
             { "choose-starting-site", SetupCommandService.ChooseStartingSite },
             { "set-setup-ideoligion", SetupCommandService.SetIdeoligion },
             { "edit-setup-ideoligion", SetupCommandService.EditIdeoligion },
+            { "reform-ideoligion", SetupCommandService.ReformIdeoligion },
             { "set-starting-pawns", SetupCommandService.SetStartingPawns },
             { "start-game", SetupCommandService.StartGame },
             { "answer-confirmation", SetupCommandService.AnswerConfirmation },
@@ -283,11 +328,44 @@ namespace RiMCP.Bridge
             public string RequestId { get; set; }
         }
 
+        // Routes are tried in this order and the first whose path matches answers, so a literal
+        // segment must come before a {capture} at the same place: /v1/caravans/form before
+        // /v1/caravans/{caravanId}. Sorting by specificity (stable, so the manifest order holds
+        // otherwise) makes that true whatever order the manifest lists them in.
         private static BridgeRoute[] CreateRoutes()
         {
             return ToolManifest.All
                 .Select(spec => BridgeRoute.Create(spec, Handlers[spec.HandlerId]))
+                .OrderBy(route => route.Specificity, StringComparer.Ordinal)
                 .ToArray();
+        }
+
+        // Pairs of routes, by tool name, where the earlier one's path template takes paths the
+        // later one is written for, with the same method: the later can never answer.
+        internal static List<string> Shadowed(IList<BridgeRoute> routes)
+        {
+            List<string> shadowed = new List<string>();
+            for (int i = 0; i < routes.Count; i++)
+            {
+                for (int j = i + 1; j < routes.Count; j++)
+                {
+                    if (string.Equals(routes[i].Method, routes[j].Method, StringComparison.OrdinalIgnoreCase) && routes[i].Covers(routes[j]))
+                    {
+                        shadowed.Add((routes[j].Spec == null ? routes[j].Template : routes[j].Spec.Name) + " (" + routes[j].Template + ") is shadowed by " + (routes[i].Spec == null ? routes[i].Template : routes[i].Spec.Name) + " (" + routes[i].Template + ")");
+                    }
+                }
+            }
+            return shadowed;
+        }
+
+        internal static List<string> ShadowedInManifestOrder()
+        {
+            return Shadowed(ToolManifest.All.Select(spec => BridgeRoute.Create(spec, Handlers[spec.HandlerId])).ToList());
+        }
+
+        internal static List<string> ShadowedNow()
+        {
+            return Shadowed(Routes);
         }
 
     }

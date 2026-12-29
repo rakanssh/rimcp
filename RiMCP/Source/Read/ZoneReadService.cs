@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using RimWorld;
@@ -32,7 +33,13 @@ namespace RiMCP.Read
             {
                 return BridgeResponse.Error(404, "Zone not found.");
             }
-            return ReadEnvelope.Ok(context, SerializeZone(record, ReadDetail.Full));
+            Dictionary<string, object> dto = (Dictionary<string, object>)SerializeZone(record, context.Request.Wants("cells") ? ReadDetail.Full : ReadDetail.Normal);
+            Zone_Stockpile stockpile = record.Zone as Zone_Stockpile;
+            if (stockpile != null)
+            {
+                ((Dictionary<string, object>)dto["stockpile"])["contents"] = Contents(stockpile);
+            }
+            return ReadEnvelope.Ok(context, dto);
         }
 
         public static Zone_Stockpile FindStockpile(Map map, string id)
@@ -90,6 +97,10 @@ namespace RiMCP.Read
             {
                 dto["growing"] = GrowingSummary.Of((Zone_Growing)record.Zone);
             }
+            if (record.Zone is Zone_Fishing)
+            {
+                dto["fishing"] = Fishing((Zone_Fishing)record.Zone);
+            }
             if (record.Area != null)
             {
                 dto["area"] = Dto.Obj(
@@ -103,6 +114,49 @@ namespace RiMCP.Read
                 dto["cellsTruncated"] = record.CellCount > 200;
             }
             return dto;
+        }
+
+        // What a stockpile holds, by def: items, stacks, forbidden stacks, and for what rots, the days
+        // until the soonest stack rots where it lies.
+        private static object Contents(Zone_Stockpile stockpile)
+        {
+            List<Thing> held = stockpile.AllContainedThings.Where(thing => thing.def.EverStorable(false) && thing.def.category == ThingCategory.Item).ToList();
+            return Dto.Obj(
+                Dto.Field("stacks", held.Count),
+                Dto.Field("items", held.Sum(thing => thing.stackCount)),
+                Dto.Field("freeCells", stockpile.Cells.Count(cell => !cell.GetThingList(stockpile.Map).Any(thing => thing.def.EverStorable(false) && thing.def.category == ThingCategory.Item))),
+                Dto.Field("byDef", held.GroupBy(thing => thing.def)
+                    .OrderByDescending(group => group.Sum(thing => thing.stackCount))
+                    .Take(50)
+                    .Select(group =>
+                    {
+                        List<CompRottable> rots = group.Select(thing => thing.TryGetComp<CompRottable>()).Where(rot => rot != null && rot.Active).ToList();
+                        return (object)Dto.Obj(
+                            Dto.Field("defName", group.Key.defName),
+                            Dto.Field("label", group.Key.label),
+                            Dto.Field("items", group.Sum(thing => thing.stackCount)),
+                            Dto.Field("stacks", group.Count()),
+                            Dto.Field("forbiddenStacks", group.Count(thing => thing.IsForbidden(Faction.OfPlayer)) is int forbidden && forbidden > 0 ? (object)forbidden : null),
+                            Dto.Field("daysUntilRot", rots.Count == 0 ? null : (object)(float)Math.Round(rots.Min(rot => rot.TicksUntilRotAtCurrentTemp) / (float)GenDate.TicksPerDay, 1)));
+                    }).ToArray()));
+        }
+
+        // The Fishing tab's settings and state.
+        internal static object Fishing(Zone_Fishing zone)
+        {
+            return Dto.Obj(
+                Dto.Field("allowed", zone.Allowed),
+                Dto.Field("mode", zone.repeatMode.ToString()),
+                Dto.Field("repeatCount", zone.repeatCount),
+                Dto.Field("targetCount", zone.targetCount),
+                Dto.Field("pauseWhenSatisfied", zone.pauseWhenSatisfied),
+                Dto.Field("unpauseAt", zone.unpauseAtCount),
+                Dto.Field("targetPopulation", zone.targetPopulationPct),
+                Dto.Field("fishOwned", zone.OwnedFishCount),
+                Dto.Field("fishable", zone.HasAnyFishableCells),
+                Dto.Field("frozen", zone.AllFishableCellsFrozen),
+                Dto.Field("paused", zone.PausedDueToResourceCount),
+                Dto.Field("fishingNow", zone.ShouldFishNow));
         }
 
         public static string ZoneId(Map map, Zone zone)
@@ -133,7 +187,7 @@ namespace RiMCP.Read
             public static ZoneRecord ForZone(Map map, Zone zone)
             {
                 IntVec3 representative = zone.Cells.Count == 0 ? IntVec3.Invalid : zone.Cells[0];
-                string kind = zone is Zone_Stockpile ? "stockpile" : zone is Zone_Growing ? "growing" : "zone";
+                string kind = zone is Zone_Stockpile ? "stockpile" : zone is Zone_Growing ? "growing" : zone is Zone_Fishing ? "fishing" : "zone";
                 return new ZoneRecord
                 {
                     Id = ZoneId(map, zone),

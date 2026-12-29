@@ -1,9 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Compile against the 1.6 API so this assembly can also run under 1.7's
-         compatibility loader. Referencing 1.7's .NET 10 assemblies here would
-         break the .NET Framework/Mono runtime used by 1.6. -->
-    <TargetFramework>net472</TargetFramework>
+    <!-- RimWorld 1.7 runs on .NET 10, so the mod is built for it against 1.7's own
+         assemblies. A net10.0 assembly does not load in 1.6's Mono runtime. -->
+    <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AssemblyName>RiMCP</AssemblyName>
@@ -11,6 +10,8 @@
     <OutputPath>../Assemblies/</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
 
   <Target Name="ReadModVersion" BeforeTargets="GetAssemblyVersion">
@@ -23,7 +24,7 @@
   <Target Name="ValidateRimWorldManagedPath" BeforeTargets="ResolveAssemblyReferences">
     <Error
       Condition="'$(RimWorldManagedPath)' == ''"
-      Text="Set RimWorldManagedPath to RimWorld 1.6's Data/Managed directory (or a retained copy of its reference DLLs). The same compiled mod supports 1.6 and 1.7; do not use the 1.7 install root as build references. See README.md." />
+      Text="Set RimWorldManagedPath to the RimWorld 1.7 folder holding Assembly-CSharp.dll and UnityStubs.dll: the game's install folder, or the ref/net10.0 folder of the Krafs.Rimworld.Ref 1.7 package. See README.md." />
     <Error
       Condition="'$(RimWorldManagedPath)' != '' And !Exists('$(RimWorldManagedPath)/Assembly-CSharp.dll')"
       Text="RimWorldManagedPath does not contain Assembly-CSharp.dll: $(RimWorldManagedPath)" />
@@ -31,26 +32,21 @@
       <Output TaskParameter="Assemblies" ItemName="_RimWorldReferenceAssembly" />
     </GetAssemblyIdentity>
     <Error
-      Condition="!$([System.String]::Copy('%(_RimWorldReferenceAssembly.Version)').StartsWith('1.6.'))"
-      Text="Build references must be from RimWorld 1.6 to preserve 1.6/1.7 compatibility; found Assembly-CSharp %(_RimWorldReferenceAssembly.Version). RimWorld 1.7 uses .NET 10 and UnityStubs and cannot be used as net472 build references. Use a retained 1.6 Data/Managed directory. See README.md." />
+      Condition="!$([System.String]::Copy('%(_RimWorldReferenceAssembly.Version)').StartsWith('1.7.'))"
+      Text="Build references must be from RimWorld 1.7; found Assembly-CSharp %(_RimWorldReferenceAssembly.Version). See README.md." />
     <Error
-      Condition="!Exists('$(RimWorldManagedPath)/UnityEngine.CoreModule.dll') Or !Exists('$(RimWorldManagedPath)/UnityEngine.IMGUIModule.dll')"
-      Text="RimWorldManagedPath must also contain the 1.6 UnityEngine.CoreModule.dll and UnityEngine.IMGUIModule.dll from the same installation: $(RimWorldManagedPath)" />
+      Condition="!Exists('$(RimWorldManagedPath)/UnityStubs.dll')"
+      Text="RimWorldManagedPath must also contain UnityStubs.dll from the same RimWorld 1.7 installation: $(RimWorldManagedPath)" />
   </Target>
 
   <ItemGroup>
     <Compile Include="../../Shared/ToolManifest.cs" Link="Shared/ToolManifest.cs" />
-    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" Version="1.0.3" PrivateAssets="all" />
     <Reference Include="Assembly-CSharp">
       <HintPath>$(RimWorldManagedPath)/Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="UnityEngine.CoreModule">
-      <HintPath>$(RimWorldManagedPath)/UnityEngine.CoreModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.IMGUIModule">
-      <HintPath>$(RimWorldManagedPath)/UnityEngine.IMGUIModule.dll</HintPath>
+    <Reference Include="UnityStubs">
+      <HintPath>$(RimWorldManagedPath)/UnityStubs.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

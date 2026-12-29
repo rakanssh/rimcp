@@ -99,12 +99,19 @@ namespace RiMCP.Read
                 return null;
             }
 
+            // Roles and rituals of the colony's own ideoligions add who holds them and where they
+            // can be held, for start_ritual.
+            bool own = Faction.OfPlayer.ideos != null && Faction.OfPlayer.ideos.Has(precept.ideo);
+            Precept_Role role = precept as Precept_Role;
+            Precept_Ritual ritual = precept as Precept_Ritual;
             return Dto.Obj(
                 Dto.Field("id", precept.GetUniqueLoadID()),
                 Dto.Field("numericId", precept.Id),
                 Dto.Field("def", ReadUtil.Def(precept.def)),
                 Dto.Field("label", precept.Label),
-                Dto.Field("labelCap", precept.LabelCap));
+                Dto.Field("labelCap", precept.LabelCap),
+                Dto.Field("role", own && role != null ? RiMCP.Command.RitualService.DescribeRole(role) : null),
+                Dto.Field("ritual", own && ritual != null ? RiMCP.Command.RitualService.DescribeRitual(ritual) : null));
         }
 
         private static IEnumerable<Ideo> Ideos()

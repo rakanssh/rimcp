@@ -41,8 +41,40 @@ namespace RiMCP.Command
                 Dto.Field("target", Targets.Describe(target)),
                 Dto.Field("unavailable", unavailable),
                 Dto.Field("revision", Revision(pawn, target, menu)),
-                Dto.Field("options", menu.Select(Describe).ToArray())));
+                Dto.Field("options", menu.Select(Describe).ToArray()),
+                // A drug or other ingestible: what taking it would do to this pawn, downing included.
+                Dto.Field("ifTaken", target.HasThing && DrugPreview.Applies(target.Thing.def) ? DrugPreview.Preview(pawn, target.Thing.def) : null),
+                Dto.Field("whyNoOptions", unavailable == null ? NoOptions(pawn, target, context.Map, menu) : null)));
         }
+
+        // Why the menu is empty, or lacks what a drafted pawn would be offered: what holds a
+        // blueprint or frame up, the draft (arrest and attack are in the drafted menu, as
+        // FloatMenuOptionProvider_Arrest has it), reach, and providers that failed.
+        private static string[] NoOptions(Pawn pawn, LocalTargetInfo target, Map map, List<MenuEntry> menu)
+        {
+            List<string> reasons = new List<string>();
+            Pawn other = target.Thing as Pawn;
+            if (other != null && other != pawn && !pawn.Drafted && !other.Dead && (GenAI.CanBeArrestedBy(other, pawn) && !other.IsPrisonerOfColony || other.HostileTo(pawn)))
+            {
+                reasons.Add("Arrest, attack and capture of a standing pawn are offered only to a drafted pawn: draft " + AgentLog.Name(pawn) + " with set_pawn_drafted, then read the menu again.");
+            }
+            if (menu.Count == 0)
+            {
+                reasons.AddRange(ConstructionStatus.WhyNot(pawn, map, target.HasThing ? target.Thing.Position : target.Cell));
+                if (target.HasThing && target.Thing.Spawned && !pawn.CanReach(target, PathEndMode.Touch, Danger.Deadly))
+                {
+                    reasons.Add(AgentLog.Name(pawn) + " cannot reach it.");
+                }
+                reasons.AddRange(lastFailures.Select(name => "The game's " + name + " options failed to build (see the game log)."));
+                if (reasons.Count == 0)
+                {
+                    reasons.Add("The game offers " + AgentLog.Name(pawn) + " nothing here" + (pawn.Drafted ? " while drafted; undraft for work orders." : "."));
+                }
+            }
+            return reasons.Count == 0 ? null : reasons.ToArray();
+        }
+
+        private static readonly List<string> lastFailures = new List<string>();
 
         public static BridgeResponse ChoosePawnAction(BridgeRequest request, RouteMatch route)
         {
@@ -123,6 +155,7 @@ namespace RiMCP.Command
         {
             List<MenuEntry> entries = new List<MenuEntry>();
             unavailable = null;
+            lastFailures.Clear();
             AcceptanceReport gate = FloatMenuMakerMap.ShouldGenerateFloatMenuForPawn(pawn);
             if (!gate.Accepted)
             {
@@ -188,6 +221,7 @@ namespace RiMCP.Command
                     {
                         // The game logs a provider that fails and goes on without it; so does this.
                         Log.Warning("RimMCP: menu provider " + provider.GetType().Name + " failed: " + ex.Message);
+                        lastFailures.Add(provider.GetType().Name);
                     }
                 }
             }

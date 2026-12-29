@@ -29,12 +29,16 @@ def main():
         "RiMCP/Assemblies/RiMCP.dll": "Assemblies/RiMCP.dll",
         "RiMCP/Defs/MainButtonDefs/RiMCP_MainButtons.xml": "Defs/MainButtonDefs/RiMCP_MainButtons.xml",
         "RiMCP/Textures/UI/RiMCP/QuickControl.png": "Textures/UI/RiMCP/QuickControl.png",
+        "RiMCP/Skills/rimcp-events/SKILL.md": "Skills/rimcp-events/SKILL.md",
         "RiMCP/Tools/McpProxy/rimcp-proxy": "Tools/McpProxy/rimcp-proxy",
         "RiMCP/Tools/McpProxy/rimcp-proxy.cmd": "Tools/McpProxy/rimcp-proxy.cmd",
         "LICENSE": "LICENSE",
         "README.md": "README.md",
         "CHANGELOG.md": "CHANGELOG.md",
     }
+    # The agent reference: Markdown only, in Docs/, a folder RimWorld does not load.
+    for doc in sorted((root / "RiMCP/Docs/agent-reference").glob("*.md")):
+        files[f"RiMCP/Docs/agent-reference/{doc.name}"] = f"Docs/agent-reference/{doc.name}"
     for rid in ("win-x64", "linux-x64", "osx-x64", "osx-arm64"):
         executable = "RiMCP.McpProxy.exe" if rid == "win-x64" else "RiMCP.McpProxy"
         for name in (executable, "LICENSE.TXT", "THIRD-PARTY-NOTICES.TXT"):

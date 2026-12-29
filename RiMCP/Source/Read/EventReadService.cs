@@ -35,7 +35,9 @@ namespace RiMCP.Read
             return ReadEnvelope.Ok(context, Dto.Obj(
                 Dto.Field("dialogs", dialogs.Length == 0 ? null : dialogs),
                 Dto.Field("alerts", Alerts(full)),
+                Dto.Field("lessons", Lessons()),
                 Dto.Field("letters", Letters(context.Tick)),
+                Dto.Field("onScreen", OnScreen()),
                 Dto.Field("history", Dto.Obj(
                     Dto.Field("entries", history.Entries.Select(entry => Entry(entry, full)).ToArray()),
                     Dto.Field("repeated", history.Repeated.Count == 0 ? null : history.Repeated.Select(entry => Entry(entry, false)).ToArray()),
@@ -43,6 +45,55 @@ namespace RiMCP.Read
                     Dto.Field("reset", history.Reset ? (object)true : null),
                     Dto.Field("incomplete", history.Incomplete ? (object)true : null),
                     Dto.Field("cursor", history.Next.Encode())))));
+        }
+
+        private static readonly FieldInfo ReadoutConcepts = typeof(LearningReadout).GetField("activeConcepts", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        // The Learning helper: the note showing now, which set_game_settings dismissLesson closes,
+        // and the concepts listed in its readout. Null while it is off or shows nothing.
+        private static object Lessons()
+        {
+            if (!Prefs.AdaptiveTrainingEnabled || Find.Tutor == null)
+            {
+                return null;
+            }
+            Lesson_Note note = Find.ActiveLesson.Current as Lesson_Note;
+            List<ConceptDef> concepts = ReadoutConcepts == null ? null : ReadoutConcepts.GetValue(Find.Tutor.learningReadout) as List<ConceptDef>;
+            if (note == null && (concepts == null || concepts.Count == 0))
+            {
+                return null;
+            }
+            return Dto.Obj(
+                Dto.Field("note", note == null || note.def == null ? null : Dto.Obj(
+                    Dto.Field("defName", note.def.defName),
+                    Dto.Field("label", note.def.LabelCap.ToString()),
+                    Dto.Field("text", note.def.HelpTextAdjusted.StripTags()))),
+                Dto.Field("readout", concepts == null ? null : concepts.Select(def => (object)Dto.Obj(Dto.Field("defName", def.defName), Dto.Field("label", def.LabelCap.ToString()))).ToArray()));
+        }
+
+        // The alerts showing now, as the alerts readout holds them; null when there is no readout.
+        public static List<Alert> ActiveAlertList()
+        {
+            UIRoot_Play root = Find.UIRoot as UIRoot_Play;
+            return root == null || root.alerts == null || ActiveAlerts == null ? null : ActiveAlerts.GetValue(root.alerts) as List<Alert>;
+        }
+
+        // One showing alert of the type: its label, explanation and first culprits.
+        public static object AlertSummary(Type type)
+        {
+            List<Alert> alerts = ActiveAlertList();
+            Alert alert = alerts == null ? null : alerts.FirstOrDefault(each => each.GetType() == type);
+            if (alert == null)
+            {
+                return Dto.Obj(Dto.Field("type", type.Name), Dto.Field("active", false));
+            }
+            AlertReport report = alert.GetReport();
+            return Dto.Obj(
+                Dto.Field("type", type.Name),
+                Dto.Field("active", true),
+                Dto.Field("label", alert.Label.StripTags()),
+                Dto.Field("explanation", alert.GetExplanation().ToString().StripTags()),
+                Dto.Field("culprits", report.AllCulprits.Take(10).Select(Target).Where(target => target != null).ToArray()));
         }
 
         private static List<object> Alerts(bool full)
@@ -115,6 +166,8 @@ namespace RiMCP.Read
                     // A letter with its own window, which cannot be dismissed, is answered by the player.
                     Dto.Field("answeredBy", choice == null && !letter.CanDismissWithRightClick ? "player" : null),
                     Dto.Field("reason", choice == null && !letter.CanDismissWithRightClick ? LeftToPlayer(letter) : null),
+                    Dto.Field("growthMoment", letter is ChoiceLetter_GrowthMoment ? GrowthMomentService.Describe((ChoiceLetter_GrowthMoment)letter) : null),
+                    Dto.Field("tool", letter is ChoiceLetter_GrowthMoment ? "choose_growth_moment" : null),
                     Dto.Field("revision", answerable ? LetterChoices.Revision(GameContext.LoadId, letter, choices) : null),
                     Dto.Field("options", answerable ? choices.Select(option => (object)Dto.Obj(
                         Dto.Field("id", option.Id),
@@ -127,7 +180,7 @@ namespace RiMCP.Read
         public static string LeftToPlayer(Letter letter)
         {
             return letter is ChoiceLetter_GrowthMoment
-                ? "is answered in its own window, choosing what a child learns at a growth moment; agents cannot use it yet, so it is left to the player."
+                ? "is a child's growth moment: choose its passions and trait with choose_growth_moment."
                 : "opens its own window, which agents cannot answer yet; it is left to the player.";
         }
 
@@ -156,7 +209,25 @@ namespace RiMCP.Read
                 Dto.Field("targets", Targets(archivable.LookTargets)));
         }
 
-        private static object Targets(LookTargets lookTargets)
+        // Messages on screen now that the History tab does not keep (the game's refusals and
+        // failures, such as a job's "cannot reach"), with the pawns and things they point at.
+        private static object[] OnScreen()
+        {
+            HashSet<IArchivable> kept = Find.Archive == null ? new HashSet<IArchivable>() : new HashSet<IArchivable>(Find.Archive.ArchivablesListForReading);
+            object[] messages = GameMessages.LiveNow().Where(message => !kept.Contains(message)).Select(message => (object)LiveMessage(message)).ToArray();
+            return messages.Length == 0 ? null : messages;
+        }
+
+        public static Dictionary<string, object> LiveMessage(Message message)
+        {
+            return Dto.Obj(
+                Dto.Field("text", Clean(message.text)),
+                Dto.Field("type", message.def == null ? null : message.def.defName),
+                Dto.Field("tick", ((IArchivable)message).CreatedTicksGame),
+                Dto.Field("targets", Targets(message.lookTargets)));
+        }
+
+        internal static object Targets(LookTargets lookTargets)
         {
             if (lookTargets == null || lookTargets.targets == null)
             {
@@ -200,7 +271,7 @@ namespace RiMCP.Read
             return Dto.Obj(Dto.Field("tile", ReadUtil.TileId(target.Tile)));
         }
 
-        private static string Clean(string text)
+        internal static string Clean(string text)
         {
             return string.IsNullOrEmpty(text) ? text : text.StripTags().Trim();
         }

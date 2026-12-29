@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Linq;
 using RimWorld;
@@ -44,6 +45,10 @@ namespace RiMCP.Read
             {
                 request.Detail = ReadDetail.Full;
             }
+            else if (!string.IsNullOrEmpty(detail) && !string.Equals(detail, "summary", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new BridgeException(400, "Field 'detail' must be summary, normal, or full.");
+            }
 
             foreach (string include in SplitCsv(request.Get("include")))
             {
@@ -51,13 +56,23 @@ namespace RiMCP.Read
             }
 
             int parsed;
-            if (int.TryParse(request.Get("limit"), out parsed))
+            string limit = request.Get("limit");
+            if (!string.IsNullOrEmpty(limit))
             {
+                if (!int.TryParse(limit, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+                {
+                    throw new BridgeException(400, "Field 'limit' must be a whole number from 1 to 200.");
+                }
                 request.Limit = Math.Max(1, Math.Min(200, parsed));
             }
-            if (int.TryParse(request.Get("cursor"), out parsed))
+            string cursor = request.Get("cursor");
+            if (!string.IsNullOrEmpty(cursor))
             {
-                request.Cursor = Math.Max(0, parsed);
+                if (!int.TryParse(cursor, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) || parsed < 0)
+                {
+                    throw new BridgeException(400, "Field 'cursor' must be nextCursor from an earlier page: a whole number, 0 or more.");
+                }
+                request.Cursor = parsed;
             }
             bool boolValue;
             if (bool.TryParse(request.Get("idsOnly"), out boolValue))
@@ -266,6 +281,12 @@ namespace RiMCP.Read
         }
     }
 
+    // List rows follow three rules:
+    // 1. A row gives its id, its label, and what a caller needs to pick it or judge its state; a value
+    //    at its usual setting (false, empty, the usual tool) is left out.
+    // 2. Catalogs (work modes, watch fields, codex entries) and each row's detail come with
+    //    detail=normal or an include, or from the tool that reads one item.
+    // 3. Every list pages: limit (default 50) and cursor; truncated and nextCursor say there is more.
     internal sealed class Page<T>
     {
         public readonly List<T> Items;
@@ -327,6 +348,18 @@ namespace RiMCP.Read
         public static object ThingIds(Thing thing)
         {
             return SummaryDto.ThingIds(thing);
+        }
+
+        // The orders on a thing or pawn, such as Hunt, Tame, Strip or Deconstruct: what the
+        // designate tools set. Null when there are none.
+        public static string[] Designations(Thing thing)
+        {
+            if (thing == null || !thing.Spawned || thing.Map == null)
+            {
+                return null;
+            }
+            string[] names = thing.Map.designationManager.AllDesignationsOn(thing).Select(designation => designation.def.defName).Distinct().ToArray();
+            return names.Length == 0 ? null : names;
         }
 
         public static string ThingId(Thing thing)

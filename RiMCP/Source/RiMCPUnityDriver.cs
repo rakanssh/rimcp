@@ -32,6 +32,8 @@ namespace RiMCP
             HistoryWatch.Update();
             SetupController.Update();
             FoodHistory.Update();
+            Watch.Watches.Update();
+            Command.GravshipFlight.Update();
             OldGames.Update();
             UI.AgentActivity.Update();
             BridgeRuntime.ProcessMainThreadQueue();
@@ -47,6 +49,7 @@ namespace RiMCP
 
         private void OnApplicationQuit()
         {
+            Watch.Watches.Quit();
             BridgeRuntime.Stop();
         }
 

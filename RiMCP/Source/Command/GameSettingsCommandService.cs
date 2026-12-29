@@ -139,7 +139,32 @@ namespace RiMCP.Command
                 Prefs.VolumeMusic = body.VolumeMusic.Value;
                 changed = true;
             }
+            if (body.LearningHelper.HasValue && Prefs.AdaptiveTrainingEnabled != body.LearningHelper.Value)
+            {
+                Prefs.AdaptiveTrainingEnabled = body.LearningHelper.Value;
+                changed = true;
+            }
+            if (body.DismissLesson == true)
+            {
+                changed |= DismissLesson();
+            }
             return changed;
+        }
+
+        // As the lesson note's close button: the concept counts as learned and the note closes.
+        private static bool DismissLesson()
+        {
+            Lesson_Note note = Current.Game == null || Find.Tutor == null ? null : Find.ActiveLesson.Current as Lesson_Note;
+            if (note == null)
+            {
+                return false;
+            }
+            if (note.def != null)
+            {
+                PlayerKnowledgeDatabase.KnowledgeDemonstrated(note.def, (KnowledgeAmount)7);
+            }
+            Find.ActiveLesson.Deactivate();
+            return true;
         }
 
         private static SettingsBody ReadBody(BridgeRequest request)
@@ -195,6 +220,8 @@ namespace RiMCP.Command
                         break;
                     case "volumeMaster": body.VolumeMaster = ReadVolume(field); break;
                     case "volumeMusic": body.VolumeMusic = ReadVolume(field); break;
+                    case "learningHelper": body.LearningHelper = ReadBool(field); break;
+                    case "dismissLesson": body.DismissLesson = ReadBool(field); break;
                     default: throw new CommandException(400, "Unknown setting '" + name + "'.");
                 }
             }
@@ -256,6 +283,8 @@ namespace RiMCP.Command
             public float? AutosaveIntervalDays;
             public float? VolumeMaster;
             public float? VolumeMusic;
+            public bool? LearningHelper;
+            public bool? DismissLesson;
         }
     }
 }

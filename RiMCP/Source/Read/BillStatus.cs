@@ -16,9 +16,12 @@ namespace RiMCP.Read
         private readonly Dictionary<IntVec3, Dictionary<Thing, bool>> reachable = new Dictionary<IntVec3, Dictionary<Thing, bool>>();
         private List<Thing> candidates;
 
-        public BillInputs(Map map)
+        private readonly System.Func<Thing, bool> extra;
+
+        public BillInputs(Map map, System.Func<Thing, bool> extra = null)
         {
             this.map = map;
+            this.extra = extra;
         }
 
         public List<Thing> Candidates
@@ -26,7 +29,7 @@ namespace RiMCP.Read
             get
             {
                 return candidates ?? (candidates = map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver)
-                    .Where(thing => thing.Spawned && !thing.Position.Fogged(map) && !thing.IsForbidden(Faction.OfPlayer))
+                    .Where(thing => thing.Spawned && !thing.Position.Fogged(map) && !thing.IsForbidden(Faction.OfPlayer) && (extra == null || extra(thing)))
                     .ToList());
             }
         }
@@ -54,9 +57,9 @@ namespace RiMCP.Read
     // not. Usable means allowed by the bill, not forbidden, inside its search radius, and reachable
     // from the workbench.
     //
-    // Accuracy: reservations are left out because they change from moment to moment, so
-    // ingredients another job has claimed still count, and a bill can look able to run a moment
-    // before a colonist finds them taken.
+    // Reservations change from moment to moment: when the ingredients are there but only counting
+    // items another job holds now, the bill gets an ingredientsReserved blocker, which clears
+    // when that job lets them go.
     internal sealed class BillStatus
     {
         public string State;
@@ -92,7 +95,39 @@ namespace RiMCP.Read
                     "Not enough usable " + string.Join(" or ", missing.Select(need => need.Label).ToArray()) + " for one " + bill.LabelCap + (missing.Any(need => need.SingleKind) ? ", in one kind each" : "") + ".",
                     Dto.Field("billId", bill.GetUniqueLoadID())));
             }
+            else if (!map.mapPawns.FreeColonistsSpawned.Any(pawn => pawn.CurJob != null && pawn.CurJob.bill == bill))
+            {
+                // The work giver takes only ingredients a colonist can reserve (pawn.CanReserve in
+                // WorkGiver_DoBill's validator): enough counting items another job holds now is
+                // not enough until that job lets them go.
+                BillInputs free = new BillInputs(map, thing => !map.reservationManager.IsReservedByAnyoneOf(thing, Faction.OfPlayer));
+                List<IngredientNeed> unreserved = Needs(bill, workbench, free, false);
+                if (unreserved.Any(need => !need.Enough))
+                {
+                    status.Blocking.Add(Blockers.Of("ingredientsReserved",
+                        "Enough " + string.Join(" or ", unreserved.Where(need => !need.Enough).Select(need => need.Label).ToArray()) + " only counting items another job holds now; the bill waits until they are free.",
+                        Dto.Field("billId", bill.GetUniqueLoadID())));
+                }
+            }
             return status;
+        }
+
+        // RecipeWorkerCounter.CountProducts' fast path: a product the resource counter counts, with
+        // the bill's count settings all at their defaults, is counted from the resource counter
+        // (stored items only) plus what colonists carry; anything else counts every matching item
+        // on the map.
+        public static bool CountsStoredOnly(Bill_Production bill)
+        {
+            if (bill == null || bill.recipe == null || bill.recipe.products == null || bill.recipe.products.Count == 0)
+            {
+                return false;
+            }
+            ThingDef product = bill.recipe.products[0].thingDef;
+            return product.CountAsResource && !bill.includeEquipped
+                && (bill.includeTainted || !product.IsApparel || !product.apparel.careIfWornByCorpse)
+                && bill.GetIncludeSlotGroup() == null && bill.hpRange.min == 0f && bill.hpRange.max == 1f
+                && bill.qualityRange.min == QualityCategory.Awful && bill.qualityRange.max == QualityCategory.Legendary
+                && !bill.limitToAllowedStuff;
         }
 
         public static string StateOf(Bill bill, out int? count)
@@ -202,8 +237,10 @@ namespace RiMCP.Read
         }
 
         // TryFindBestIngredientsInSet_NoMixHelper: each ingredient comes from one kind, nearest kinds
-        // first, and what it takes is not there for the next ingredient. Available is the most of any
-        // one allowed kind seen.
+        // first, and what it takes is not there for the next ingredient. Available is every usable
+        // item of the allowed kinds; MostOfOneKind is the most of any one kind, which is what one
+        // craft can draw on (a corpse is a kind of its own, so it is 1 for any number of corpses of
+        // different species).
         private static List<IngredientNeed> SingleKind(Bill bill, List<Thing> usable)
         {
             IngredientValueGetter value = bill.recipe.IngredientValueGetter;
@@ -214,10 +251,12 @@ namespace RiMCP.Read
             {
                 IngredientNeed need = Need(bill, ingredient);
                 need.SingleKind = true;
+                List<ThingDef> fitting = kinds.Where(kind => Fits(bill, ingredient, kind)).ToList();
+                need.Available = fitting.Sum(kind => counts[kind] * value.ValuePerUnitOf(kind));
+                need.MostOfOneKind = fitting.Select(kind => counts[kind] * value.ValuePerUnitOf(kind)).DefaultIfEmpty(0f).Max();
                 foreach (ThingDef kind in kinds.Where(kind => Fits(bill, ingredient, kind)))
                 {
                     float count = counts[kind];
-                    need.Available = Math.Max(need.Available, count * value.ValuePerUnitOf(kind));
                     float required = ingredient.CountRequiredOfFor(kind, bill.recipe, bill);
                     if (bill.recipe.ignoreIngredientCountTakeEntireStacks ? count > 0 : count >= required)
                     {
@@ -254,6 +293,7 @@ namespace RiMCP.Read
             public float Available;
             public bool Enough;
             public bool SingleKind;
+            public float MostOfOneKind;
 
             public object ToDto()
             {
@@ -263,7 +303,8 @@ namespace RiMCP.Read
                     Dto.Field("needed", Math.Round(Needed, 2)),
                     Dto.Field("available", Math.Round(Available, 2)),
                     Dto.Field("enough", Enough),
-                    Dto.Field("oneKind", SingleKind ? (object)true : null));
+                    Dto.Field("oneKind", SingleKind ? (object)true : null),
+                    Dto.Field("mostOfOneKind", SingleKind ? (object)Math.Round(MostOfOneKind, 2) : null));
             }
         }
     }

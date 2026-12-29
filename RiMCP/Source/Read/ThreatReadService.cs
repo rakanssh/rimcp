@@ -78,7 +78,10 @@ namespace RiMCP.Read
 
         private static bool IsManhunter(Pawn pawn)
         {
-            return pawn != null && pawn.MentalStateDef != null && pawn.MentalStateDef.defName.IndexOf("Manhunter", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            // Any animal or insect whose mental state makes it hostile to the colony
+            // (MentalState.ForceHostileTo): Manhunter, ManhunterPermanent, ManhunterBloodRain,
+            // CocoonDisturbed, and BerserkWarcall when its caller's faction is the colony's enemy.
+            return pawn != null && pawn.MentalState != null && pawn.RaceProps != null && !pawn.RaceProps.Humanlike && pawn.MentalState.ForceHostileTo(Faction.OfPlayer);
         }
 
         // A predator only threatens the colony while it hunts one of its people or animals.
